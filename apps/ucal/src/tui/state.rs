@@ -10,14 +10,16 @@ use std::collections::{HashMap, HashSet};
 use calendar_core::{Account, Calendar, CalendarEvent, EventDraft, Occurrence, SyncStatus};
 use calendar_storage::AccountStatus;
 use calendar_sync::SyncEvent;
-use chrono::{Duration, Months, NaiveDate, Weekday};
+use chrono::{Duration, Months, NaiveDate, Timelike, Weekday};
 use chrono_tz::Tz;
 use ratatui::crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 
+use super::commands::{self, Command, Run};
 use super::layout;
 use crate::show;
 use crate::theme::{self, Theme};
 use crate::visibility::{self, Group, Selection, Visibility};
+use calendar_core::input::{format_length, parse_date, parse_length, parse_time_span};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum View {
@@ -44,6 +46,8 @@ pub enum Msg {
     VisibilitySaved(Result<(), String>),
     /// The chosen theme was saved in config.toml (or not).
     ThemeSaved(Result<(), String>),
+    /// The choice of working hours or the whole day was saved (or not).
+    DayHoursSaved(Result<(), String>),
     Statuses(Vec<AccountStatus>),
     Created(Result<Box<CalendarEvent>, String>),
     /// An edit was saved: the occurrence as it now appears.
@@ -92,6 +96,14 @@ impl DayHours {
         }
     }
 
+    /// The setting's value, as the desktop app writes it.
+    pub fn setting(self) -> &'static str {
+        match self {
+            Self::Work => "work",
+            Self::Full => "full",
+        }
+    }
+
     /// First hour and the hour after the last.
     pub fn hours(self) -> (u32, u32) {
         match self {
@@ -134,6 +146,8 @@ pub enum Effect {
     Calendars,
     /// Save these choices of shown calendars (id → shown).
     SaveVisibility(HashMap<String, bool>),
+    /// Save the timeline's hours (the desktop app's `dayHours` setting).
+    SaveDayHours(DayHours),
     /// Save the theme `id` in config.toml in `dir`.
     SaveTheme {
         dir: std::path::PathBuf,
@@ -159,7 +173,12 @@ pub enum Scope {
 pub enum Overlay {
     None,
     Details(Box<Occurrence>),
-    Help,
+    /// The command palette: what's typed, and the selected row of
+    /// [`State::palette_items`].
+    Palette {
+        query: String,
+        selected: usize,
+    },
     Form(Box<Form>),
     /// Which occurrences of a repeating event to change or delete, or
     /// whether to delete an event that doesn't repeat.
@@ -222,9 +241,9 @@ pub struct Form {
 
 pub const FIELDS: [&str; 6] = ["Title", "Date", "Time", "Length", "Calendar", "Location"];
 const TITLE: usize = 0;
-const DATE: usize = 1;
-const TIME: usize = 2;
-const LENGTH: usize = 3;
+pub const DATE: usize = 1;
+pub const TIME: usize = 2;
+pub const LENGTH: usize = 3;
 pub const CALENDAR: usize = 4;
 const LOCATION: usize = 5;
 
@@ -544,6 +563,12 @@ impl State {
                 }
                 Vec::new()
             }
+            Msg::DayHoursSaved(result) => {
+                if let Err(e) = result {
+                    self.message = Some(format!("Could not save the hours shown: {e}"));
+                }
+                Vec::new()
+            }
             Msg::ThemeSaved(result) => {
                 self.message = Some(match result {
                     Ok(()) => format!("Theme: {}.", self.theme.name),
@@ -850,18 +875,17 @@ impl State {
                 }
                 return Vec::new();
             }
-            Overlay::Help => {
-                if matches!(key.code, KeyCode::Esc | KeyCode::Enter) || letter(&key) == Some('q') {
-                    self.overlay = Overlay::None;
-                }
-                return Vec::new();
-            }
+            Overlay::Palette { .. } => return self.palette_key(key),
             Overlay::Calendars(_) => return self.picker_key(key),
             Overlay::Themes { .. } => return self.themes_key(key),
             Overlay::None => {}
         }
         if self.search.as_ref().is_some_and(|s| s.editing) {
             return self.search_key(key);
+        }
+        if ctrl && key.code == KeyCode::Char('k') {
+            self.open_palette();
+            return Vec::new();
         }
         if (ctrl && key.code == KeyCode::Char('f')) || key.code == KeyCode::Char('/') {
             let query = self.search.take().map(|s| s.query).unwrap_or_default();
@@ -877,6 +901,10 @@ impl State {
             self.open_themes();
             return Vec::new();
         }
+        // H, as in the desktop app (h alone is the previous day).
+        if key.code == KeyCode::Char('H') {
+            return self.toggle_hours();
+        }
         match (key.code, letter(&key)) {
             (KeyCode::Esc, _) | (_, Some('q')) => {
                 if self.search.take().is_some() {
@@ -885,8 +913,8 @@ impl State {
                     vec![Effect::Quit]
                 }
             }
-            (_, Some('?')) => {
-                self.overlay = Overlay::Help;
+            (_, Some('?' | ':')) => {
+                self.open_palette();
                 Vec::new()
             }
             (_, Some('c')) => {
@@ -976,27 +1004,283 @@ impl State {
             (KeyCode::Home, _) => *selected = 0,
             (KeyCode::End, _) => *selected = rows.len() - 1,
             (KeyCode::Enter, _) | (_, Some(' ')) => {
-                let changes = match rows[*selected] {
-                    PickerRow::All => visibility::exactly(&self.calendars, None),
-                    PickerRow::Group(i) => {
-                        visibility::exactly(&self.calendars, Some(&self.groups[i].calendar_ids))
-                    }
-                    PickerRow::Calendar(i) => {
-                        let c = &self.calendars[i];
-                        HashMap::from([(c.id.clone(), !self.visibility.shown(c))])
-                    }
-                };
-                self.visibility.set(&changes);
-                self.refilter();
-                self.selected = 0;
-                if let Some(search) = &mut self.search {
-                    search.selected = 0;
-                }
-                return vec![Effect::SaveVisibility(changes)];
+                let row = rows[*selected];
+                return self.apply_row(row);
             }
             _ => {}
         }
         Vec::new()
+    }
+
+    /// Shows every calendar, a group's, or shows or hides one calendar.
+    fn apply_row(&mut self, row: PickerRow) -> Vec<Effect> {
+        let changes = match row {
+            PickerRow::All => visibility::exactly(&self.calendars, None),
+            PickerRow::Group(i) => {
+                visibility::exactly(&self.calendars, Some(&self.groups[i].calendar_ids))
+            }
+            PickerRow::Calendar(i) => {
+                let c = &self.calendars[i];
+                HashMap::from([(c.id.clone(), !self.visibility.shown(c))])
+            }
+        };
+        self.visibility.set(&changes);
+        self.refilter();
+        self.selected = 0;
+        if let Some(search) = &mut self.search {
+            search.selected = 0;
+        }
+        vec![Effect::SaveVisibility(changes)]
+    }
+
+    /// Uses theme `index` of [`State::themes`] and saves the choice.
+    fn use_theme(&mut self, index: usize) -> Vec<Effect> {
+        let Some(entry) = self.themes.get(index) else {
+            return Vec::new();
+        };
+        self.overlay = Overlay::None;
+        match &entry.theme {
+            Ok(theme) => {
+                self.theme = theme.clone();
+                match &self.config_dir {
+                    Some(dir) => vec![Effect::SaveTheme {
+                        dir: dir.clone(),
+                        id: entry.id.clone(),
+                    }],
+                    None => {
+                        self.message = Some(
+                            "Theme changed until ucal closes: no config directory (set HOME)."
+                                .to_owned(),
+                        );
+                        Vec::new()
+                    }
+                }
+            }
+            Err(e) => {
+                self.message = Some(e.clone());
+                Vec::new()
+            }
+        }
+    }
+
+    fn open_palette(&mut self) {
+        self.overlay = Overlay::Palette {
+            query: String::new(),
+            selected: 0,
+        };
+    }
+
+    /// Everything that can be done now, with the key that does the same.
+    pub fn commands(&self) -> Vec<Command> {
+        use commands::key;
+        let plain = |code| Run::Key(code, KeyModifiers::NONE);
+        let in_list = self.search.is_some() || self.view == View::Agenda;
+        let period = match self.view {
+            View::Month => "month",
+            View::Week => "week",
+            View::Day => "day",
+            View::Agenda => "page",
+        };
+        let mut list = vec![
+            Command::new("View", "Today", "t", key('t')),
+            Command::new("View", "Month view", "m", key('m')),
+            Command::new("View", "Week view", "w", key('w')),
+            Command::new("View", "Day view", "d", key('d')),
+            Command::new("View", "Agenda", "a", key('a')).keywords("list upcoming"),
+            Command::new("View", format!("Next {period}"), "]", key(']')),
+            Command::new("View", format!("Previous {period}"), "[", key('[')),
+        ];
+        if !in_list {
+            list.push(Command::new("View", "Next day", "→", plain(KeyCode::Right)));
+            list.push(Command::new(
+                "View",
+                "Previous day",
+                "←",
+                plain(KeyCode::Left),
+            ));
+        }
+        if matches!(self.view, View::Day | View::Week) && self.search.is_none() {
+            let title = match self.day_hours {
+                DayHours::Work => "Show the whole day",
+                DayHours::Full => "Show working hours only",
+            };
+            list.push(Command::new("View", title, "H", key('H')).keywords("hours timeline work"));
+        }
+        if self.view != View::Month || self.search.is_some() {
+            let title = if self.show_pane {
+                "Hide the details pane"
+            } else {
+                "Show the details pane"
+            };
+            list.push(Command::new("View", title, "i", key('i')).keywords("preview"));
+        }
+        list.push(Command::new("Event", "New event", "n", key('n')).keywords("add create"));
+        if self.selected_event().is_some() {
+            list.push(
+                Command::new(
+                    "Event",
+                    "Open the selected event",
+                    "Enter",
+                    plain(KeyCode::Enter),
+                )
+                .keywords("details"),
+            );
+            list.push(
+                Command::new("Event", "Change the selected event", "e", key('e')).keywords("edit"),
+            );
+            list.push(
+                Command::new("Event", "Delete the selected event", "x", key('x'))
+                    .keywords("remove"),
+            );
+        }
+        list.extend([
+            Command::new("Find", "Search", "/", key('/')).keywords("find"),
+            Command::new("Sync", "Sync now", "s", key('s')).keywords("synchronize"),
+            Command::new("Sync", "Read again from the database", "r", key('r'))
+                .keywords("reload refresh"),
+            Command::new("Calendars", "Choose the calendars shown", "c", key('c'))
+                .keywords("hide show visibility"),
+            Command::new(
+                "Calendars",
+                "All calendars",
+                "",
+                Run::Calendars(PickerRow::All),
+            )
+            .keywords("show every"),
+        ]);
+        for (i, group) in self.groups.iter().enumerate() {
+            list.push(Command::new(
+                "Calendars",
+                format!("Group: {}", group.name),
+                "",
+                Run::Calendars(PickerRow::Group(i)),
+            ));
+        }
+        for (i, calendar) in self.calendars.iter().enumerate() {
+            let verb = if self.visibility.shown(calendar) {
+                "Hide"
+            } else {
+                "Show"
+            };
+            list.push(Command::new(
+                "Calendars",
+                format!("{verb} {}", calendar.name),
+                "",
+                Run::Calendars(PickerRow::Calendar(i)),
+            ));
+        }
+        list.push(
+            Command::new("Theme", "Choose the theme", "T", key('T')).keywords("colours colors"),
+        );
+        for (i, entry) in self.themes.iter().enumerate() {
+            if let Ok(theme) = &entry.theme
+                && theme.id != self.theme.id
+            {
+                list.push(
+                    Command::new("Theme", format!("Theme: {}", theme.name), "", Run::Theme(i))
+                        .keywords("colours colors"),
+                );
+            }
+        }
+        list.push(Command::new("App", "Quit", "q", key('q')).keywords("exit close"));
+        list
+    }
+
+    /// The palette's rows for `query`: a day first when the query names
+    /// one ("fri", "2026-12-24"), then the matching commands.
+    pub fn palette_items(&self, query: &str) -> Vec<Command> {
+        let mut items = Vec::new();
+        if let Ok(day) = parse_date(query, self.today) {
+            items.push(Command::new(
+                "Go to",
+                format!("Go to {}", day.format("%a %-d %b %Y")),
+                "",
+                Run::GoTo(day),
+            ));
+        }
+        let all = self.commands();
+        items.extend(commands::filter(&all, query).into_iter().cloned());
+        items
+    }
+
+    fn palette_key(&mut self, key: KeyEvent) -> Vec<Effect> {
+        let Overlay::Palette { query, selected } = &mut self.overlay else {
+            return Vec::new();
+        };
+        let ctrl = key.modifiers.contains(KeyModifiers::CONTROL);
+        match key.code {
+            KeyCode::Esc => self.overlay = Overlay::None,
+            KeyCode::Up => *selected = selected.saturating_sub(1),
+            KeyCode::Down => *selected += 1,
+            KeyCode::Char('p') if ctrl => *selected = selected.saturating_sub(1),
+            KeyCode::Char('n') if ctrl => *selected += 1,
+            KeyCode::Backspace => {
+                query.pop();
+                *selected = 0;
+            }
+            KeyCode::Char(c) if !ctrl => {
+                query.push(c);
+                *selected = 0;
+            }
+            KeyCode::Enter => {
+                let (query, selected) = (query.clone(), *selected);
+                let items = self.palette_items(&query);
+                self.overlay = Overlay::None;
+                return match items.into_iter().nth(selected) {
+                    Some(command) => self.run(command.run),
+                    None => Vec::new(),
+                };
+            }
+            _ => {}
+        }
+        // Stay on a row that exists.
+        if let Overlay::Palette { query, selected } = &self.overlay {
+            let count = self.palette_items(query).len();
+            let last = count.saturating_sub(1);
+            if *selected > last {
+                let query = query.clone();
+                self.overlay = Overlay::Palette {
+                    query,
+                    selected: last,
+                };
+            }
+        }
+        Vec::new()
+    }
+
+    fn run(&mut self, run: Run) -> Vec<Effect> {
+        match run {
+            Run::Key(code, modifiers) => self.key(KeyEvent::new(code, modifiers)),
+            Run::Theme(index) => self.use_theme(index),
+            Run::Calendars(row) => self.apply_row(row),
+            Run::GoTo(day) => {
+                self.search = None;
+                if self.view == View::Agenda {
+                    self.agenda_start = day;
+                }
+                self.go_to(day)
+            }
+        }
+    }
+
+    /// Working hours (08:00–18:00) or the whole day, in the day and week.
+    fn toggle_hours(&mut self) -> Vec<Effect> {
+        if !matches!(self.view, View::Day | View::Week) || self.search.is_some() {
+            self.message = Some("H changes the hours of the day and week views.".to_owned());
+            return Vec::new();
+        }
+        self.day_hours = match self.day_hours {
+            DayHours::Work => DayHours::Full,
+            DayHours::Full => DayHours::Work,
+        };
+        self.message = Some(
+            match self.day_hours {
+                DayHours::Work => "Working hours, 08:00–18:00 (H: the whole day).",
+                DayHours::Full => "The whole day (H: working hours).",
+            }
+            .to_owned(),
+        );
+        vec![Effect::SaveDayHours(self.day_hours)]
     }
 
     fn open_themes(&mut self) {
@@ -1030,30 +1314,8 @@ impl State {
             (KeyCode::Up, _) | (_, Some('k')) => selected.saturating_sub(1),
             (KeyCode::Down, _) | (_, Some('j')) => (*selected + 1).min(count - 1),
             (KeyCode::Enter, _) => {
-                let entry = &self.themes[*selected];
-                return match &entry.theme {
-                    Ok(theme) => {
-                        self.theme = theme.clone();
-                        self.overlay = Overlay::None;
-                        match &self.config_dir {
-                            Some(dir) => vec![Effect::SaveTheme {
-                                dir: dir.clone(),
-                                id: entry.id.clone(),
-                            }],
-                            None => {
-                                self.message = Some(
-                                    "Theme changed until ucal closes: no config directory (set HOME)."
-                                        .to_owned(),
-                                );
-                                Vec::new()
-                            }
-                        }
-                    }
-                    Err(e) => {
-                        self.message = Some(e.clone());
-                        Vec::new()
-                    }
-                };
+                let index = *selected;
+                return self.use_theme(index);
             }
             _ => return Vec::new(),
         };
@@ -1170,6 +1432,30 @@ impl State {
             return Vec::new();
         }
         let ctrl = key.modifiers.contains(KeyModifiers::CONTROL);
+        let shift = key.modifiers.contains(KeyModifiers::SHIFT);
+        let today = self.today;
+        // Date, time and length step with the arrows (typing still works).
+        let stepped = match (form.focus, key.code) {
+            (DATE, KeyCode::Left) => step_date(form, today, -1, 0),
+            (DATE, KeyCode::Right) => step_date(form, today, 1, 0),
+            (DATE, KeyCode::Up) => step_date(form, today, -7, 0),
+            (DATE, KeyCode::Down) => step_date(form, today, 7, 0),
+            (DATE, KeyCode::PageUp) => step_date(form, today, 0, -1),
+            (DATE, KeyCode::PageDown) => step_date(form, today, 0, 1),
+            (DATE, KeyCode::Home) => {
+                form.values[DATE] = today.format("%Y-%m-%d").to_string();
+                true
+            }
+            (TIME, KeyCode::Up) => step_time(form, if shift { 60 } else { 15 }),
+            (TIME, KeyCode::Down) => step_time(form, if shift { -60 } else { -15 }),
+            (LENGTH, KeyCode::Up) => step_length(form, 1),
+            (LENGTH, KeyCode::Down) => step_length(form, -1),
+            _ => false,
+        };
+        if stepped {
+            form.error = None;
+            return Vec::new();
+        }
         match key.code {
             KeyCode::Esc => self.overlay = Overlay::None,
             KeyCode::Tab | KeyCode::Down => form.focus = (form.focus + 1) % FIELDS.len(),
@@ -1221,15 +1507,11 @@ impl State {
         Vec::new()
     }
 
-    /// The event the form describes, or what is wrong with it.
-    fn form_draft(&self) -> Result<EventDraft, String> {
-        let Overlay::Form(form) = &self.overlay else {
-            return Err("no form".to_owned());
-        };
+    /// When the form's event is: its date, time and length as typed (an
+    /// untouched date, time and length keep the event's own timing,
+    /// including its time zone or floating time), or what is wrong.
+    pub fn form_timing(&self, form: &Form) -> Result<calendar_core::EventTiming, String> {
         let text = |i: usize| form.values[i].trim();
-        if text(TITLE).is_empty() {
-            return Err("Give the event a title.".to_owned());
-        }
         let optional = |i: usize| Some(text(i)).filter(|t| !t.is_empty());
         let editing = form.editing.as_ref();
         let unchanged = editing.is_some_and(|(_, when)| {
@@ -1237,10 +1519,8 @@ impl State {
                 .zip(&form.values[DATE..=LENGTH])
                 .all(|(before, now)| before.trim() == now.trim())
         });
-        // An untouched date, time and length keep the event's own timing,
-        // including its time zone or floating time.
-        let timing = if let (true, Some((event, _))) = (unchanged, editing) {
-            event.timing.clone()
+        if let (true, Some((event, _))) = (unchanged, editing) {
+            Ok(event.timing.clone())
         } else {
             crate::timing(
                 self.tz,
@@ -1257,8 +1537,21 @@ impl State {
                     .next()
                     .map_or(e.clone(), |c| c.to_uppercase().chain(chars).collect())
                     + "."
-            })?
+            })
+        }
+    }
+
+    /// The event the form describes, or what is wrong with it.
+    fn form_draft(&self) -> Result<EventDraft, String> {
+        let Overlay::Form(form) = &self.overlay else {
+            return Err("no form".to_owned());
         };
+        let text = |i: usize| form.values[i].trim();
+        if text(TITLE).is_empty() {
+            return Err("Give the event a title.".to_owned());
+        }
+        let editing = form.editing.as_ref();
+        let timing = self.form_timing(form)?;
         let calendar = self
             .writable()
             .get(form.calendar)
@@ -1312,6 +1605,81 @@ impl State {
         }
         Vec::new()
     }
+}
+
+/// Moves the form's date by `days` and `months`, from the date typed (or
+/// today when it can't be read). Always true: the key was used.
+fn step_date(form: &mut Form, today: NaiveDate, days: i64, months: i32) -> bool {
+    let day = parse_date(&form.values[DATE], today).unwrap_or(today);
+    let day = add_months(day, months) + Duration::days(days);
+    form.values[DATE] = day.format("%Y-%m-%d").to_string();
+    true
+}
+
+/// Moves the start time by `minutes`: steps of 15 land on the quarter
+/// hours. An end time typed (`14:00-15:30`) moves with it. An empty time
+/// (all day) becomes 09:00.
+fn step_time(form: &mut Form, minutes: i64) -> bool {
+    let text = form.values[TIME].trim();
+    let clock = |m: i64| {
+        let m = m.rem_euclid(24 * 60);
+        format!("{:02}:{:02}", m / 60, m % 60)
+    };
+    let Ok((start, length)) = parse_time_span(text) else {
+        form.values[TIME] = "09:00".to_owned();
+        return true;
+    };
+    let now = i64::from(start.num_seconds_from_midnight() / 60);
+    let next = match minutes {
+        15 => (now / 15 + 1) * 15,
+        -15 => ((now + 14) / 15 - 1) * 15,
+        step => now + step,
+    };
+    form.values[TIME] = match length {
+        Some(length) => format!("{}-{}", clock(next), clock(next + length.num_minutes())),
+        None => clock(next),
+    };
+    true
+}
+
+/// The next longer (`direction` 1) or shorter (-1) usual length: whole
+/// days for an all-day event, from 15 minutes up to a day otherwise.
+fn step_length(form: &mut Form, direction: i32) -> bool {
+    const TIMED: [i64; 14] = [
+        15, 30, 45, 60, 90, 120, 150, 180, 240, 300, 360, 480, 720, 1440,
+    ];
+    let all_day = form.values[TIME].trim().is_empty();
+    let steps: Vec<i64> = if all_day {
+        (1..=14).map(|d| d * 1440).collect()
+    } else {
+        TIMED.to_vec()
+    };
+    // A time typed with an end (14:00-15:30) gives the length; the length
+    // field takes it over.
+    let mut current = parse_length(&form.values[LENGTH])
+        .ok()
+        .map(|l| l.num_minutes());
+    if !all_day && let Ok((start, Some(length))) = parse_time_span(&form.values[TIME]) {
+        form.values[TIME] = start.format("%H:%M").to_string();
+        current = current.or(Some(length.num_minutes()));
+    }
+    let current = current.unwrap_or(if all_day { 1440 } else { 60 });
+    let next = if direction > 0 {
+        steps
+            .iter()
+            .copied()
+            .find(|&s| s > current)
+            .unwrap_or(steps[steps.len() - 1])
+    } else {
+        steps
+            .iter()
+            .rev()
+            .copied()
+            .find(|&s| s < current)
+            .unwrap_or(steps[0])
+    };
+    form.values[LENGTH] = format_length(Duration::minutes(next));
+    true
 }
 
 #[cfg(test)]
@@ -1989,6 +2357,251 @@ mod tests {
         assert!(matches!(state.overlay, Overlay::None));
         state.update(key('t'));
         assert!(matches!(state.overlay, Overlay::None));
+    }
+
+    #[test]
+    fn h_toggles_working_hours_in_the_day_and_week() {
+        let mut state = ready(Vec::new());
+        assert_eq!(state.day_hours, DayHours::Full);
+        assert!(
+            state.update(press(KeyCode::Char('H'))).is_empty(),
+            "not in the month"
+        );
+        state.update(key('d'));
+        assert_eq!(
+            state.update(press(KeyCode::Char('H'))),
+            [Effect::SaveDayHours(DayHours::Work)]
+        );
+        assert_eq!(state.day_hours.hours(), (8, 18));
+        state.update(key('w'));
+        assert_eq!(
+            state.update(press(KeyCode::Char('H'))),
+            [Effect::SaveDayHours(DayHours::Full)]
+        );
+        // h alone is still the previous day.
+        let day = state.day;
+        state.update(key('h'));
+        assert_eq!(state.day, day - Duration::days(1));
+        assert_eq!(state.day_hours, DayHours::Full);
+        state.update(Msg::DayHoursSaved(Err("locked".into())));
+        assert_eq!(
+            state.message.as_deref(),
+            Some("Could not save the hours shown: locked")
+        );
+    }
+
+    fn ctrl(c: char) -> Msg {
+        Msg::Key(KeyEvent::new(KeyCode::Char(c), KeyModifiers::CONTROL))
+    }
+
+    #[test]
+    fn the_palette_finds_and_runs_commands() {
+        let mut state = ready(vec![event("Standup", "2026-11-14 09:30", 15)]);
+        state.themes = crate::theme::Library::new(None).entries(crate::theme::Depth::True);
+        for open in [key('?'), key(':'), ctrl('k')] {
+            state.update(open);
+            assert!(matches!(state.overlay, Overlay::Palette { .. }));
+            state.update(press(KeyCode::Esc));
+            assert!(matches!(state.overlay, Overlay::None));
+        }
+        // Letters are typed, not keys: "wk vw" finds the week view.
+        state.update(key(':'));
+        typed(&mut state, "wk vw");
+        assert_eq!(state.view, View::Month);
+        let Overlay::Palette { query, .. } = &state.overlay else {
+            panic!()
+        };
+        assert_eq!(state.palette_items(query)[0].title, "Week view");
+        state.update(press(KeyCode::Enter));
+        assert_eq!(state.view, View::Week);
+        assert!(matches!(state.overlay, Overlay::None));
+
+        // A date typed: go there.
+        state.update(key(':'));
+        typed(&mut state, "2026-12-24");
+        state.update(press(KeyCode::Enter));
+        assert_eq!(state.day, date("2026-12-24"));
+
+        // Hide a calendar; choose a theme.
+        state.update(ctrl('k'));
+        typed(&mut state, "hide work");
+        assert_eq!(
+            state.update(press(KeyCode::Enter)),
+            [Effect::SaveVisibility(HashMap::from([(
+                "work".to_owned(),
+                false
+            )]))]
+        );
+        state.config_dir = Some("/config".into());
+        state.update(ctrl('k'));
+        typed(&mut state, "paper");
+        let effects = state.update(press(KeyCode::Enter));
+        assert_eq!(state.theme.id, "paper-ledger");
+        assert!(
+            matches!(effects.as_slice(), [Effect::SaveTheme { id, .. }] if id == "paper-ledger")
+        );
+
+        // Nothing matching: Enter does nothing; ↓ stays on what exists.
+        state.update(key(':'));
+        typed(&mut state, "zzzz");
+        state.update(press(KeyCode::Down));
+        assert!(state.update(press(KeyCode::Enter)).is_empty());
+    }
+
+    #[test]
+    fn the_palette_offers_what_fits_now() {
+        let mut state = ready(vec![event("Standup", "2026-11-14 09:30", 15)]);
+        let titles = |state: &State| -> Vec<String> {
+            state.commands().into_iter().map(|c| c.title).collect()
+        };
+        assert!(!titles(&state).contains(&"Change the selected event".to_owned()));
+        assert!(!titles(&state).iter().any(|t| t.contains("working hours")));
+        state.update(key('d'));
+        let day = titles(&state);
+        assert!(day.contains(&"Change the selected event".to_owned()));
+        assert!(day.contains(&"Show working hours only".to_owned()));
+        assert!(day.contains(&"Next day".to_owned()) && day.contains(&"Hide Work".to_owned()));
+    }
+
+    fn form_after(state: &mut State, field: usize, keys: &[KeyEvent]) -> String {
+        state.overlay = Overlay::None;
+        state.update(key('n'));
+        if let Overlay::Form(form) = &mut state.overlay {
+            form.focus = field;
+        }
+        for k in keys {
+            state.update(Msg::Key(*k));
+        }
+        let Overlay::Form(form) = &state.overlay else {
+            panic!("the form closed")
+        };
+        form.values[field].clone()
+    }
+
+    fn k(code: KeyCode) -> KeyEvent {
+        KeyEvent::new(code, KeyModifiers::NONE)
+    }
+
+    #[test]
+    fn arrows_pick_the_date() {
+        let mut state = ready(Vec::new()); // Saturday 14 November
+        let date_after = |state: &mut State, keys: &[KeyCode]| {
+            let keys: Vec<KeyEvent> = keys.iter().map(|c| k(*c)).collect();
+            form_after(state, DATE, &keys)
+        };
+        assert_eq!(date_after(&mut state, &[KeyCode::Right]), "2026-11-15");
+        assert_eq!(
+            date_after(&mut state, &[KeyCode::Down, KeyCode::Left]),
+            "2026-11-20"
+        );
+        assert_eq!(date_after(&mut state, &[KeyCode::Up]), "2026-11-07");
+        assert_eq!(date_after(&mut state, &[KeyCode::PageDown]), "2026-12-14");
+        assert_eq!(
+            date_after(&mut state, &[KeyCode::PageUp, KeyCode::Home]),
+            "2026-11-14"
+        );
+        // From a date typed: "fri" is Friday 20th.
+        let keys: Vec<KeyEvent> = "\u{8}\u{8}\u{8}\u{8}\u{8}\u{8}\u{8}\u{8}\u{8}\u{8}fri"
+            .chars()
+            .map(|c| {
+                if c == '\u{8}' {
+                    k(KeyCode::Backspace)
+                } else {
+                    k(KeyCode::Char(c))
+                }
+            })
+            .chain([k(KeyCode::Right)])
+            .collect();
+        assert_eq!(form_after(&mut state, DATE, &keys), "2026-11-21");
+    }
+
+    #[test]
+    fn arrows_step_the_time_and_length() {
+        let mut state = ready(Vec::new());
+        let shift = |code| KeyEvent::new(code, KeyModifiers::SHIFT);
+        let typed_then = |text: &str, after: &[KeyEvent]| -> Vec<KeyEvent> {
+            text.chars()
+                .map(|c| k(KeyCode::Char(c)))
+                .chain(after.iter().copied())
+                .collect()
+        };
+        // Empty (all day): 09:00.
+        assert_eq!(form_after(&mut state, TIME, &[k(KeyCode::Up)]), "09:00");
+        // Quarter hours.
+        assert_eq!(
+            form_after(&mut state, TIME, &typed_then("9:10", &[k(KeyCode::Up)])),
+            "09:15"
+        );
+        assert_eq!(
+            form_after(&mut state, TIME, &typed_then("9:10", &[k(KeyCode::Down)])),
+            "09:00"
+        );
+        assert_eq!(
+            form_after(&mut state, TIME, &typed_then("9:00", &[k(KeyCode::Down)])),
+            "08:45"
+        );
+        assert_eq!(
+            form_after(&mut state, TIME, &typed_then("23:50", &[k(KeyCode::Up)])),
+            "00:00"
+        );
+        assert_eq!(
+            form_after(&mut state, TIME, &typed_then("2pm", &[shift(KeyCode::Up)])),
+            "15:00"
+        );
+        // An end typed moves with the start.
+        assert_eq!(
+            form_after(
+                &mut state,
+                TIME,
+                &typed_then("14:00-15:30", &[k(KeyCode::Up)])
+            ),
+            "14:15-15:45"
+        );
+        // Lengths: from the default hour, then steps.
+        state.overlay = Overlay::None;
+        state.update(key('n'));
+        if let Overlay::Form(form) = &mut state.overlay {
+            form.values[TIME] = "14:00".into();
+            form.focus = LENGTH;
+        }
+        state.update(press(KeyCode::Up));
+        state.update(press(KeyCode::Up));
+        let Overlay::Form(form) = &state.overlay else {
+            panic!()
+        };
+        assert_eq!(form.values[LENGTH], "2h");
+        state.update(press(KeyCode::Down));
+        state.update(press(KeyCode::Down));
+        state.update(press(KeyCode::Down));
+        let Overlay::Form(form) = &state.overlay else {
+            panic!()
+        };
+        assert_eq!(form.values[LENGTH], "45m");
+        // All day: whole days.
+        assert_eq!(form_after(&mut state, LENGTH, &[k(KeyCode::Up)]), "2d");
+        assert_eq!(form_after(&mut state, LENGTH, &[k(KeyCode::Down)]), "1d");
+        // A span typed becomes start and length.
+        state.overlay = Overlay::None;
+        state.update(key('n'));
+        if let Overlay::Form(form) = &mut state.overlay {
+            form.values[TIME] = "14:00-15:30".into();
+            form.focus = LENGTH;
+        }
+        state.update(press(KeyCode::Up));
+        let Overlay::Form(form) = &state.overlay else {
+            panic!()
+        };
+        assert_eq!(
+            (form.values[TIME].as_str(), form.values[LENGTH].as_str()),
+            ("14:00", "2h")
+        );
+        // Elsewhere ↑↓ still move between fields.
+        state.update(press(KeyCode::Tab)); // the calendar
+        state.update(press(KeyCode::Down));
+        let Overlay::Form(form) = &state.overlay else {
+            panic!()
+        };
+        assert_eq!(form.focus, LOCATION);
     }
 
     #[test]

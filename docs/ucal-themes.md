@@ -100,4 +100,4 @@ Calendar colours come from your calendars, not the theme. Events show them as a 
 
 ## Other options
 
-`~/.config/ucal/config.toml` also holds `week_start = "monday"` (the default) or `"sunday"`, for the month and week views. The hours of the day and week timelines follow the desktop app's choice of working hours (08:00–18:00) or the whole day. Either way, they widen to include the day's events.
+`~/.config/ucal/config.toml` also holds `week_start = "monday"` (the default) or `"sunday"`, for the month and week views. The hours of the day and week timelines are working hours (08:00–18:00) or the whole day: **H** switches between them, in `ucal` and in the desktop app, and the choice is shared. Either way, they widen to include the day's events.

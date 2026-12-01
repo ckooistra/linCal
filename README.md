@@ -64,7 +64,7 @@ A fast, local-first, free and open-source desktop calendar for Linux (KDE Plasma
 **Full screen:** `ucal` on its own opens month, week, day and agenda views.
 
 - **Month:** the weeks the month needs, with today underlined and the selected date filled. Events over several days are drawn as one band per week, with `◂` and `▸` where they carry on into the week before or after. A day with more events than fit ends with "+N more".
-- **Week and day:** events over a day or more in a row at the top. Everything else is on an hour-by-hour timeline, side by side where events overlap. The hours are the desktop app's working hours (08:00–18:00) or the whole day, widened to include the day's events. The view scrolls to keep the selected event in sight, and a line marks the current time.
+- **Week and day:** events over a day or more in a row at the top. Everything else is on an hour-by-hour timeline, side by side where events overlap. **H** switches between working hours (08:00–18:00) and the whole day, the same choice as **H** in the desktop app; either way the hours widen to include the day's events. The view scrolls to keep the selected event in sight, and a line marks the current time.
 - **Agenda:** from the selected date, with the date on the left and a time column of one width so titles line up.
 - **Details pane:** on wide terminals, a pane beside the day, week and agenda shows the selected event; **i** shows or hides it. On narrow terminals, **Enter** opens the same details.
 - **Themes:** **T** chooses one, showing each on the calendar as you move through the list. Eleven are built in; `terminal`, the default, follows your terminal's colours. You can write your own: see [docs/ucal-themes.md](docs/ucal-themes.md). `ucal themes` lists them. `week_start = "sunday"` in `~/.config/ucal/config.toml` starts weeks on Sunday.
@@ -78,7 +78,8 @@ A fast, local-first, free and open-source desktop calendar for Linux (KDE Plasma
 | **PgUp PgDn** ([ ]) | previous or next month, week, day or agenda page |
 | **Enter** | open the day (month view) or the event's details |
 | **i** | show or hide the details pane (wide terminals) |
-| **n** | new event: title, date, time, length, calendar, location |
+| **H** | day and week: working hours (08:00–18:00) or the whole day, shared with the desktop app |
+| **n** | new event: title, date, time, length, calendar, location. Type them, or use the arrows: on the date ←→ a day, ↑↓ a week, PgUp/PgDn a month, Home today, with a small month shown; on the time ↑↓ 15 minutes (Shift: an hour); on the length ↑↓ the next usual length. The line under the fields reads back what will be saved. |
 | **e** | change the selected event (also from its details) |
 | **x** or **Delete** | delete the selected event, after asking |
 | **/** or **Ctrl+F** | search |
@@ -86,7 +87,7 @@ A fast, local-first, free and open-source desktop calendar for Linux (KDE Plasma
 | **T** | choose the theme |
 | **s** | sync now (it also syncs in the background, as the desktop app does) |
 | **r** | read again from the database, for example after changes in the desktop app |
-| **?** | all the keys |
+| **?**, **:** or **Ctrl+K** | the command palette: every command with its key. Type to find one ("nxt wk", "hide work", "paper"), or a date ("fri", "2026-12-24") to go there; Enter runs it |
 | **q** or **Esc** | quit |
 
 Queries and syncing run in the background, so the screen answers keys while they work. Sync problems show in the bottom line.

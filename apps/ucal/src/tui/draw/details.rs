@@ -14,11 +14,14 @@ use crate::tui::state::State;
 
 /// "Sat 14 Nov 2026, 09:30–10:00", "Sat 14 – Mon 16 Nov 2026, all day", …
 pub fn when(o: &Occurrence, state: &State) -> String {
-    let tz = &state.tz;
+    when_timing(&o.timing, &state.tz)
+}
+
+pub fn when_timing(timing: &EventTiming, tz: &chrono_tz::Tz) -> String {
     if let EventTiming::AllDay {
         start_date,
         end_date,
-    } = o.timing
+    } = *timing
     {
         let last = end_date - Duration::days(1);
         return if last <= start_date {
@@ -31,7 +34,7 @@ pub fn when(o: &Occurrence, state: &State) -> String {
             )
         };
     }
-    let bounds = o.timing.bounds(tz);
+    let bounds = timing.bounds(tz);
     let (start, end) = (
         bounds.start.with_timezone(tz).naive_local(),
         bounds.end.with_timezone(tz).naive_local(),

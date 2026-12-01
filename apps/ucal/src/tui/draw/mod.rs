@@ -26,7 +26,9 @@ use ratatui::text::{Line, Span};
 use ratatui::widgets::{Block, Clear, Paragraph, Wrap};
 
 use super::layout;
-use super::state::{Action, CALENDAR, Choice, FIELDS, Form, Overlay, PickerRow, State, View};
+use super::state::{
+    Action, CALENDAR, Choice, DATE, FIELDS, Form, LENGTH, Overlay, PickerRow, State, TIME, View,
+};
 use crate::theme::{Source, Theme};
 use crate::visibility::Selection;
 
@@ -57,7 +59,7 @@ pub fn draw(frame: &mut Frame, state: &State) {
     match &state.overlay {
         Overlay::None => {}
         Overlay::Details(event) => details::popup(frame, state, event),
-        Overlay::Help => help(frame, &state.theme),
+        Overlay::Palette { query, selected } => palette(frame, state, query, *selected),
         Overlay::Form(form) => form_popup(frame, state, form),
         Overlay::Choose(choice) => choose(frame, &state.theme, choice),
         Overlay::Calendars(selected) => picker(frame, state, *selected),
@@ -229,6 +231,7 @@ fn hints(state: &State) -> Vec<&'static str> {
                 "←→ day",
                 "Enter details",
                 "i pane",
+                "H hours",
                 "e edit",
                 "n new",
             ],
@@ -278,12 +281,12 @@ fn status_bar(frame: &mut Frame, state: &State, area: Rect) {
     let mut shown = String::new();
     for hint in hints(state) {
         let next = format!("{shown}{hint}  ");
-        if layout::width(&next) + layout::width("? help ") > room {
+        if layout::width(&next) + layout::width("? commands ") > room {
             break;
         }
         shown = next;
     }
-    shown += "? help ";
+    shown += "? commands ";
     sides(frame, area, left, Line::styled(shown, theme.muted()));
 }
 
@@ -314,50 +317,6 @@ fn popup_block(frame: &mut Frame, theme: &Theme, rect: Rect, title: &str) -> Blo
         .title(Span::styled(format!(" {title} "), theme.accent()))
         .border_style(theme.accent())
         .style(theme.base())
-}
-
-const KEYS: [(&str, &str); 18] = [
-    ("m  w  d  a", "month, week, day, agenda"),
-    ("t", "today"),
-    ("← →  h l", "previous or next day"),
-    (
-        "↑ ↓  k j",
-        "previous or next event (a week in the month view)",
-    ),
-    (
-        "PgUp PgDn  [ ]",
-        "previous or next month, week, day or page",
-    ),
-    ("Enter", "open the day (month) or the event"),
-    ("i", "show or hide the details pane (wide terminals)"),
-    ("n", "new event"),
-    ("e", "change the selected event"),
-    ("x  Delete", "delete the selected event"),
-    ("/  Ctrl+F", "search"),
-    ("c", "choose the calendars shown"),
-    ("T", "choose the theme"),
-    ("s", "sync now"),
-    ("r", "read again from the database"),
-    ("Esc", "close, or leave the search"),
-    ("?", "these keys"),
-    ("q", "quit"),
-];
-
-fn help(frame: &mut Frame, theme: &Theme) {
-    let (rect, block) = popup(frame, theme, 72, KEYS.len() as u16 + 3, "Keys");
-    let lines: Vec<Line> = KEYS
-        .iter()
-        .map(|(key, what)| {
-            Line::from(vec![
-                Span::styled(format!(" {key:<16}"), theme.bold()),
-                Span::raw(*what),
-            ])
-        })
-        .collect();
-    frame.render_widget(
-        Paragraph::new(lines).block(block.title_bottom(Line::styled(" Esc close ", theme.muted()))),
-        rect,
-    );
 }
 
 fn form_popup(frame: &mut Frame, state: &State, form: &Form) {
@@ -416,25 +375,184 @@ fn form_popup(frame: &mut Frame, state: &State, form: &Form) {
         lines.push(Line::from(spans));
     }
     lines.push(Line::from(""));
+    // What will be saved, read back as it's typed.
+    match state.form_timing(form) {
+        Ok(timing) => {
+            let calendar = state.writable().get(form.calendar).map(|c| c.name.clone());
+            let mut text = details::when_timing(&timing, &state.tz);
+            if let Some(calendar) = calendar {
+                text += &format!(" · {calendar}");
+            }
+            lines.push(Line::styled(text, theme.accent()));
+        }
+        Err(e) => lines.push(Line::styled(e, theme.error())),
+    }
     if form.saving {
         lines.push(Line::from("Saving…"));
     } else if let Some(error) = &form.error {
         lines.push(Line::styled(error.clone(), theme.error()));
     }
+    let hint = match form.focus {
+        DATE => " ←→ day · ↑↓ week · PgUp/PgDn month · Home today ",
+        TIME => " ↑↓ 15 min · Shift+↑↓ hour · Tab next · Enter save ",
+        LENGTH => " ↑↓ longer or shorter · Tab next · Enter save ",
+        CALENDAR => " ←→ calendar · Tab next · Enter save · Esc cancel ",
+        _ => " Tab next · Enter save · Esc cancel ",
+    };
     frame.render_widget(
         Paragraph::new(lines)
-            .block(block.title_bottom(Line::styled(
-                " Tab next · ←→ calendar · Enter save · Esc cancel ",
-                theme.muted(),
-            )))
+            .block(block.title_bottom(Line::styled(hint, theme.muted())))
             .wrap(Wrap { trim: false }),
         rect,
     );
+    if form.focus == DATE {
+        let day = calendar_core::input::parse_date(&form.values[DATE], state.today).ok();
+        mini_month(frame, state, rect, day);
+    }
     if let Some((x, y)) = cursor
         && x < rect.right()
         && y < rect.bottom()
     {
         frame.set_cursor_position(Position::new(x, y));
+    }
+}
+
+/// A small month beside the form while its date is focused: the date
+/// typed is selected, today underlined.
+fn mini_month(frame: &mut Frame, state: &State, form: Rect, day: Option<chrono::NaiveDate>) {
+    let theme = &state.theme;
+    let shown = day.unwrap_or(state.today);
+    let weeks = layout::month_weeks(shown, state.week_start);
+    let (width, height) = (23, weeks.len() as u16 + 3);
+    let area = frame.area();
+    // Right of the form; else inside its right side under the date, over
+    // only the example text of the fields not being typed in.
+    let (x, y) = if form.right() + width <= area.right() {
+        (form.right(), form.y)
+    } else {
+        (form.right().saturating_sub(width + 1), form.y + 2)
+    };
+    let rect = Rect::new(x, y, width, height).intersection(area);
+    let block = popup_block(frame, theme, rect, &shown.format("%B %Y").to_string());
+    let inner = block.inner(rect);
+    frame.render_widget(block, rect);
+    let buf = frame.buffer_mut();
+    for i in 0..7 {
+        let name = (weeks[0] + Duration::days(i)).format("%a").to_string();
+        put(
+            buf,
+            inner.x + 3 * i as u16,
+            inner.y,
+            2,
+            &name[..2],
+            theme.muted(),
+        );
+    }
+    for (w, week) in weeks.iter().enumerate() {
+        for i in 0..7 {
+            let date = *week + Duration::days(i);
+            let mut style = if date.month() == shown.month() {
+                theme.text()
+            } else {
+                theme.muted()
+            };
+            if date == state.today {
+                style = theme.today();
+            }
+            if Some(date) == day {
+                style = theme.selected();
+            }
+            put(
+                buf,
+                inner.x + 3 * i as u16,
+                inner.y + 1 + w as u16,
+                2,
+                &format!("{:>2}", date.day()),
+                style,
+            );
+        }
+    }
+}
+
+/// The command palette: what's typed, then the commands it finds, each
+/// with its key.
+fn palette(frame: &mut Frame, state: &State, query: &str, selected: usize) {
+    let theme = &state.theme;
+    let items = state.palette_items(query);
+    let area = frame.area();
+    let width = 72.min(area.width);
+    let height = (items.len() as u16 + 4).clamp(6, area.height.saturating_sub(2).max(3));
+    let rect = Rect::new(
+        area.x + (area.width - width) / 2,
+        area.y + 1.min(area.height),
+        width,
+        height.min(area.height),
+    );
+    let block = popup_block(frame, theme, rect, "Commands").title_bottom(Line::styled(
+        " type to find · ↑↓ choose · Enter run · Esc close ",
+        theme.muted(),
+    ));
+    let inner = block.inner(rect);
+    frame.render_widget(block, rect);
+    if inner.height < 2 {
+        return;
+    }
+    let buf = frame.buffer_mut();
+    let prompt = format!("› {query}");
+    put(
+        buf,
+        inner.x + 1,
+        inner.y,
+        inner.width.saturating_sub(1),
+        &prompt,
+        theme.bold(),
+    );
+    let cursor_x = inner.x + 1 + layout::width(&prompt) as u16;
+    let list = Rect {
+        y: inner.y + 2,
+        height: inner.height.saturating_sub(2),
+        ..inner
+    };
+    if items.is_empty() {
+        put(
+            buf,
+            list.x + 1,
+            list.y,
+            list.width,
+            "Nothing matches. Esc closes.",
+            theme.muted(),
+        );
+    }
+    let rows = usize::from(list.height);
+    let top = (selected + 1).saturating_sub(rows);
+    for (n, command) in items.iter().enumerate().skip(top).take(rows) {
+        let y = list.y + (n - top) as u16;
+        let row_style = if n == selected {
+            repeat(buf, list.x, y, list.width, " ", theme.selected());
+            theme.selected()
+        } else {
+            theme.text()
+        };
+        let right = format!("{}  {:>5} ", command.section, command.key);
+        let right_width = layout::width(&right) as u16;
+        let title_room = list.width.saturating_sub(right_width + 2);
+        put(buf, list.x + 1, y, title_room, &command.title, row_style);
+        let muted = if n == selected {
+            theme.selected()
+        } else {
+            theme.muted()
+        };
+        put(
+            buf,
+            list.right().saturating_sub(right_width),
+            y,
+            right_width,
+            &right,
+            muted,
+        );
+    }
+    if cursor_x < inner.right() {
+        frame.set_cursor_position(Position::new(cursor_x, inner.y));
     }
 }
 

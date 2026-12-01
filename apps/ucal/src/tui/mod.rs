@@ -7,6 +7,7 @@
 //! returns to background tasks. Nothing slow runs between two draws, so
 //! the screen answers keys even while the database or the network works.
 
+mod commands;
 mod draw;
 mod layout;
 mod state;
@@ -279,6 +280,16 @@ fn perform(
             tokio::spawn(async move {
                 let _ = store.retry_now().await;
                 scheduler.trigger();
+            });
+        }
+        Effect::SaveDayHours(hours) => {
+            tokio::spawn(async move {
+                let value = serde_json::Value::from(hours.setting());
+                let result = store
+                    .set_setting("dayHours", &value)
+                    .await
+                    .map_err(|e| e.to_string());
+                send(Msg::DayHoursSaved(result));
             });
         }
         Effect::Changed => scheduler.trigger(),

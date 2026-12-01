@@ -183,17 +183,47 @@ fn details_help_and_the_form_draw_over_the_view() {
     assert!(details.contains("1 h before"));
     assert!(details.contains("Bring the card."));
     press(&mut state, 'q');
+    // ? lists every command, with its key.
     press(&mut state, '?');
-    let help = screen(&state, 100, 30);
-    assert!(
-        help.contains("new event") && help.contains("choose the theme"),
-        "{help}"
-    );
-    press(&mut state, 'q');
+    let palette = screen(&state, 100, 30);
+    assert!(palette.contains(" Commands "), "{palette}");
+    let row = line_with(&palette, "New event");
+    assert!(row.contains("Event") && row.contains(" n │"), "{palette}");
+    key(&mut state, KeyCode::Esc);
     press(&mut state, 'n');
     let form = screen(&state, 100, 30);
     assert!(form.contains("New event"), "{form}");
     assert!(form.contains("‹ ● Work ›"), "{form}");
+}
+
+#[test]
+fn the_form_reads_back_the_event_and_shows_a_month_for_the_date() {
+    let mut state = state();
+    press(&mut state, 'n');
+    for c in "Dentist".chars() {
+        press(&mut state, c);
+    }
+    key(&mut state, KeyCode::Tab); // the date: today, Sat 14 Nov
+    let shown = screen(&state, 120, 30);
+    assert!(shown.contains("November 2026"), "the little month: {shown}");
+    assert!(shown.contains("Sat 14 Nov 2026, all day · Work"), "{shown}");
+    assert!(shown.contains("←→ day · ↑↓ week"), "{shown}");
+    key(&mut state, KeyCode::Down); // a week later
+    key(&mut state, KeyCode::Tab);
+    for c in "2pm".chars() {
+        press(&mut state, c);
+    }
+    let shown = screen(&state, 120, 30);
+    assert!(
+        shown.contains("Sat 21 Nov 2026, 14:00–15:00 · Work"),
+        "{shown}"
+    );
+    assert!(
+        !shown.contains("Home today"),
+        "only while the date is focused"
+    );
+    press(&mut state, 'x');
+    assert!(screen(&state, 120, 30).contains("“2pmx” is not a time"));
 }
 
 #[test]
@@ -389,6 +419,15 @@ fn the_day_timeline_shows_overlaps_and_a_pane_when_wide() {
     // Resizing keeps the selection.
     state.update(Msg::Resized);
     assert_eq!(state.selected_event().unwrap().title, "Dinner");
+    // H: working hours, widened to the evening's events.
+    state.update(Msg::Key(KeyEvent::new(
+        KeyCode::Char('H'),
+        KeyModifiers::SHIFT,
+    )));
+    let work = screen(&state, 120, 40);
+    assert!(work.contains("08:00") && work.contains("21:00"), "{work}");
+    assert!(!work.contains("07:00") && !work.contains("22:00"), "{work}");
+    assert!(work.contains("Working hours, 08:00–18:00"), "{work}");
     // i hides the pane.
     press(&mut state, 'i');
     assert!(!screen(&state, 120, 40).contains(" Event "));
@@ -615,6 +654,25 @@ fn screenshots() {
             let file = dir.join(format!("{id}-{name}-{width}x{height}.svg"));
             std::fs::write(file, svg).unwrap();
         }
+        // The palette with a few letters typed, and the form picking a date.
+        press(&mut state, 'm');
+        press(&mut state, ':');
+        for c in "we".chars() {
+            press(&mut state, c);
+        }
+        let file = dir.join(format!("{id}-palette-{width}x{height}.svg"));
+        std::fs::write(file, to_svg(&render(&state, width, height))).unwrap();
+        key(&mut state, KeyCode::Esc);
+        press(&mut state, 'n');
+        for c in "Dentist".chars() {
+            press(&mut state, c);
+        }
+        key(&mut state, KeyCode::Tab);
+        key(&mut state, KeyCode::Right);
+        key(&mut state, KeyCode::Right);
+        let file = dir.join(format!("{id}-form-{width}x{height}.svg"));
+        std::fs::write(file, to_svg(&render(&state, width, height))).unwrap();
+        key(&mut state, KeyCode::Esc);
     }
 }
 
