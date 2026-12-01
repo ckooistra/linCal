@@ -65,8 +65,14 @@ apps/ucal/                    `ucal`, the terminal front end: commands (clap) an
 ├── src/main.rs               Arguments and one small function per command, calling the same crates
 ├── src/show.rs               Text output (pure, tested): days, multi-day events, repeat rules, account notes
 ├── src/calendars.rs          Finding a calendar by name
+├── src/visibility.rs         Which calendars are shown, and calendar groups: the desktop app's settings
+├── src/theme.rs              Themes: TOML files (built in from themes/, or ~/.config/ucal/themes), extends, colour depth, style roles
+├── src/config.rs             ~/.config/ucal/config.toml (theme, week start), saved without losing comments
+├── themes/                   The built-in themes, compiled in
 └── src/tui/                  Full-screen view: state.rs (keys → state + effects, no I/O),
-                              draw.rs (ratatui), mod.rs (event loop, background tasks, sync scheduler)
+                              layout.rs (week rows, bands, overlap lanes, text width; pure),
+                              draw/ (ratatui: month, agenda, timeline for day and week, details),
+                              mod.rs (event loop, background tasks, sync scheduler)
 ```
 
 None of the engine crates depend on Tauri (`cargo tree -p calendar-sync | grep tauri` is empty), and they build on their own.

@@ -5,16 +5,19 @@
 //! work to do next, which `tui/mod.rs` carries out in the background. So
 //! every key can be tested without a terminal, and nothing here waits.
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 
-use calendar_core::{Calendar, CalendarEvent, EventDraft, Occurrence, SyncStatus};
+use calendar_core::{Account, Calendar, CalendarEvent, EventDraft, Occurrence, SyncStatus};
 use calendar_storage::AccountStatus;
 use calendar_sync::SyncEvent;
-use chrono::{Datelike, Duration, Months, NaiveDate};
+use chrono::{Duration, Months, NaiveDate, Weekday};
 use chrono_tz::Tz;
 use ratatui::crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 
+use super::layout;
 use crate::show;
+use crate::theme::{self, Theme};
+use crate::visibility::{self, Group, Selection, Visibility};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum View {
@@ -36,11 +39,11 @@ pub enum Msg {
         range: (NaiveDate, NaiveDate),
         result: Result<Vec<Occurrence>, String>,
     },
-    Calendars {
-        calendars: Vec<Calendar>,
-        /// The desktop app's default calendar for new events.
-        default: Option<String>,
-    },
+    Calendars(Box<CalendarList>),
+    /// Which calendars are shown was saved (or not).
+    VisibilitySaved(Result<(), String>),
+    /// The chosen theme was saved in config.toml (or not).
+    ThemeSaved(Result<(), String>),
     Statuses(Vec<AccountStatus>),
     Created(Result<Box<CalendarEvent>, String>),
     /// An edit was saved: the occurrence as it now appears.
@@ -57,6 +60,45 @@ pub enum Msg {
     Sync(SyncEvent),
     /// The terminal was resized: draw again, nothing else.
     Resized,
+}
+
+/// Calendars, and what the desktop app's settings say about them.
+#[derive(Debug, Default)]
+pub struct CalendarList {
+    pub calendars: Vec<Calendar>,
+    pub accounts: Vec<Account>,
+    /// The desktop app's default calendar for new events.
+    pub default: Option<String>,
+    pub visibility: Visibility,
+    pub groups: Vec<Group>,
+    /// The hours the day and week timelines show (the desktop app's
+    /// `dayHours`: working hours or the whole day).
+    pub day_hours: DayHours,
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum DayHours {
+    /// 08:00 to 18:00.
+    Work,
+    #[default]
+    Full,
+}
+
+impl DayHours {
+    pub fn from_setting(value: Option<&serde_json::Value>) -> Self {
+        match value.and_then(|v| v.as_str()) {
+            Some("work") => Self::Work,
+            _ => Self::Full,
+        }
+    }
+
+    /// First hour and the hour after the last.
+    pub fn hours(self) -> (u32, u32) {
+        match self {
+            Self::Work => (8, 18),
+            Self::Full => (0, 24),
+        }
+    }
 }
 
 /// Work for the event loop. Results come back as [`Msg`]s.
@@ -90,6 +132,13 @@ pub enum Effect {
     Changed,
     Statuses,
     Calendars,
+    /// Save these choices of shown calendars (id → shown).
+    SaveVisibility(HashMap<String, bool>),
+    /// Save the theme `id` in config.toml in `dir`.
+    SaveTheme {
+        dir: std::path::PathBuf,
+        id: String,
+    },
     Quit,
 }
 
@@ -115,6 +164,24 @@ pub enum Overlay {
     /// Which occurrences of a repeating event to change or delete, or
     /// whether to delete an event that doesn't repeat.
     Choose(Choice),
+    /// Which calendars are shown; the selected row of [`State::picker_rows`].
+    Calendars(usize),
+    /// The theme picker: the selected row of [`State::themes`], and the
+    /// theme to go back to on Esc (the rows preview as they're selected).
+    Themes {
+        selected: usize,
+        previous: Box<Theme>,
+    },
+}
+
+/// A row of the calendar picker.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PickerRow {
+    All,
+    /// Index into [`State::groups`].
+    Group(usize),
+    /// Index into [`State::calendars`].
+    Calendar(usize),
 }
 
 #[derive(Debug)]
@@ -183,9 +250,14 @@ pub struct State {
     /// The selected event among the day's (week, day) or the agenda's.
     pub selected: usize,
     pub calendars: Vec<Calendar>,
+    pub accounts: Vec<Account>,
     pub default_calendar: Option<String>,
-    /// Occurrences on the days `loaded`.
+    pub visibility: Visibility,
+    pub groups: Vec<Group>,
+    /// Occurrences on the days `loaded`, in shown calendars.
     pub events: Vec<Occurrence>,
+    /// All occurrences on the days `loaded`, hidden calendars included.
+    all_events: Vec<Occurrence>,
     loaded: Option<(NaiveDate, NaiveDate)>,
     requested: Option<(NaiveDate, NaiveDate)>,
     /// Of the newest load; older results are dropped.
@@ -198,14 +270,17 @@ pub struct State {
     pub attention: usize,
     /// One line for the status bar, until the next key.
     pub message: Option<String>,
-    /// Calendar colours (off with `NO_COLOR`).
-    pub colors: bool,
+    pub theme: Theme,
+    /// The themes to choose from (`T`).
+    pub themes: Vec<theme::Entry>,
+    /// Where config.toml is; `None`: choices can't be saved.
+    pub config_dir: Option<std::path::PathBuf>,
+    pub week_start: Weekday,
+    pub day_hours: DayHours,
+    /// The details pane beside the day, week and agenda, when wide enough.
+    pub show_pane: bool,
     /// An event just saved: selected again once the view has reloaded.
     follow: Option<String>,
-}
-
-fn monday_of(day: NaiveDate) -> NaiveDate {
-    day - Duration::days(i64::from(day.weekday().num_days_from_monday()))
 }
 
 fn add_months(day: NaiveDate, n: i32) -> NaiveDate {
@@ -228,8 +303,13 @@ fn letter(key: &KeyEvent) -> Option<char> {
 }
 
 impl State {
-    /// The view on `today`, and the first work to do.
+    /// The view on `today`, weeks from Monday, and the first work to do.
+    #[cfg(test)]
     pub fn new(tz: Tz, today: NaiveDate) -> (Self, Vec<Effect>) {
+        Self::with_week_start(tz, today, Weekday::Mon)
+    }
+
+    pub fn with_week_start(tz: Tz, today: NaiveDate, week_start: Weekday) -> (Self, Vec<Effect>) {
         let mut state = Self {
             tz,
             today,
@@ -238,8 +318,12 @@ impl State {
             agenda_start: today,
             selected: 0,
             calendars: Vec::new(),
+            accounts: Vec::new(),
             default_calendar: None,
+            visibility: Visibility::default(),
+            groups: Vec::new(),
             events: Vec::new(),
+            all_events: Vec::new(),
             loaded: None,
             requested: None,
             generation: 0,
@@ -248,7 +332,12 @@ impl State {
             syncing: HashSet::new(),
             attention: 0,
             message: None,
-            colors: true,
+            theme: Theme::fallback(theme::Depth::True),
+            themes: Vec::new(),
+            config_dir: None,
+            week_start,
+            day_hours: DayHours::default(),
+            show_pane: true,
             follow: None,
         };
         let mut effects = vec![Effect::Calendars, Effect::Statuses];
@@ -260,11 +349,12 @@ impl State {
     pub fn range(&self) -> (NaiveDate, NaiveDate) {
         match self.view {
             View::Month => {
-                let start = monday_of(self.day.with_day(1).unwrap_or(self.day));
-                (start, start + Duration::days(42))
+                let weeks = layout::month_weeks(self.day, self.week_start);
+                let start = weeks[0];
+                (start, start + Duration::days(7 * weeks.len() as i64))
             }
             View::Week => {
-                let start = monday_of(self.day);
+                let start = layout::week_start_of(self.day, self.week_start);
                 (start, start + Duration::days(7))
             }
             View::Day => (self.day, self.day + Duration::days(1)),
@@ -312,6 +402,58 @@ impl State {
         self.calendars.iter().find(|c| c.id == id)
     }
 
+    /// Whether the calendar's events are shown (unknown calendars are).
+    pub fn is_shown(&self, calendar_id: &str) -> bool {
+        self.calendar(calendar_id)
+            .is_none_or(|c| self.visibility.shown(c))
+    }
+
+    pub fn hidden_count(&self) -> usize {
+        self.calendars
+            .iter()
+            .filter(|c| !self.visibility.shown(c))
+            .count()
+    }
+
+    /// The events of shown calendars, after a load or a change of choices.
+    fn refilter(&mut self) {
+        let shown: Vec<Occurrence> = self
+            .all_events
+            .iter()
+            .filter(|o| self.is_shown(&o.calendar_id))
+            .cloned()
+            .collect();
+        self.events = shown;
+    }
+
+    /// The picker's rows: every calendar, the groups, then the calendars
+    /// account by account.
+    pub fn picker_rows(&self) -> Vec<PickerRow> {
+        let mut rows = vec![PickerRow::All];
+        rows.extend((0..self.groups.len()).map(PickerRow::Group));
+        let account_order = |c: &Calendar| {
+            self.accounts
+                .iter()
+                .position(|a| a.id == c.account_id)
+                .unwrap_or(usize::MAX)
+        };
+        let mut calendars: Vec<usize> = (0..self.calendars.len()).collect();
+        calendars.sort_by_key(|&i| account_order(&self.calendars[i]));
+        rows.extend(calendars.into_iter().map(PickerRow::Calendar));
+        rows
+    }
+
+    pub fn selection(&self) -> Selection {
+        visibility::selection(&self.groups, &self.calendars, &self.visibility)
+    }
+
+    pub fn account_name(&self, id: &str) -> &str {
+        self.accounts
+            .iter()
+            .find(|a| a.id == id)
+            .map_or("", |a| a.name.as_str())
+    }
+
     /// The occurrences on `day` with their labels, in display order.
     pub fn on_day(&self, day: NaiveDate) -> Vec<(&Occurrence, String)> {
         show::on_day(&self.events, day, &self.tz)
@@ -323,6 +465,7 @@ impl State {
             let results = search.results.as_deref().unwrap_or_default();
             return results
                 .iter()
+                .filter(|o| self.is_shown(&o.calendar_id))
                 .filter_map(|o| {
                     let day = crate::start_day(&o.timing, &self.tz);
                     Some((day, o, show::day_label(o, day, &self.tz)?))
@@ -368,7 +511,8 @@ impl State {
                 self.requested = None;
                 match result {
                     Ok(events) => {
-                        self.events = events;
+                        self.all_events = events;
+                        self.refilter();
                         self.loaded = Some(range);
                         if let Some(id) = self.follow.take() {
                             self.select_saved(&id);
@@ -378,9 +522,39 @@ impl State {
                 }
                 Vec::new()
             }
-            Msg::Calendars { calendars, default } => {
+            Msg::Calendars(list) => {
+                let CalendarList {
+                    calendars,
+                    accounts,
+                    default,
+                    visibility,
+                    groups,
+                    day_hours,
+                } = *list;
+                self.day_hours = day_hours;
                 self.calendars = calendars;
+                self.accounts = accounts;
                 self.default_calendar = default;
+                self.visibility = visibility;
+                self.groups = groups;
+                self.refilter();
+                let last = self.picker_rows().len() - 1;
+                if let Overlay::Calendars(selected) = &mut self.overlay {
+                    *selected = (*selected).min(last);
+                }
+                Vec::new()
+            }
+            Msg::ThemeSaved(result) => {
+                self.message = Some(match result {
+                    Ok(()) => format!("Theme: {}.", self.theme.name),
+                    Err(e) => format!("Could not save the theme: {e}"),
+                });
+                Vec::new()
+            }
+            Msg::VisibilitySaved(result) => {
+                if let Err(e) = result {
+                    self.message = Some(format!("Could not save which calendars are shown: {e}"));
+                }
                 Vec::new()
             }
             Msg::Statuses(statuses) => {
@@ -466,6 +640,9 @@ impl State {
                     .calendar(&event.calendar_id)
                     .map_or("", |c| c.name.as_str());
                 let mut message = format!("Added “{}” to {calendar}.", event.title);
+                if !self.is_shown(&event.calendar_id) {
+                    message += " That calendar is hidden: press c to show it.";
+                }
                 let mut effects = Vec::new();
                 if event.sync_status == SyncStatus::PendingSync {
                     message += " It uploads shortly.";
@@ -679,6 +856,8 @@ impl State {
                 }
                 return Vec::new();
             }
+            Overlay::Calendars(_) => return self.picker_key(key),
+            Overlay::Themes { .. } => return self.themes_key(key),
             Overlay::None => {}
         }
         if self.search.as_ref().is_some_and(|s| s.editing) {
@@ -694,6 +873,10 @@ impl State {
             return Vec::new();
         }
         let in_list = self.search.is_some() || self.view == View::Agenda;
+        if key.code == KeyCode::Char('T') {
+            self.open_themes();
+            return Vec::new();
+        }
         match (key.code, letter(&key)) {
             (KeyCode::Esc, _) | (_, Some('q')) => {
                 if self.search.take().is_some() {
@@ -704,6 +887,14 @@ impl State {
             }
             (_, Some('?')) => {
                 self.overlay = Overlay::Help;
+                Vec::new()
+            }
+            (_, Some('c')) => {
+                self.overlay = Overlay::Calendars(0);
+                Vec::new()
+            }
+            (_, Some('i')) => {
+                self.show_pane = !self.show_pane;
                 Vec::new()
             }
             (_, Some('t')) => {
@@ -718,6 +909,10 @@ impl State {
                     'd' => View::Day,
                     _ => View::Agenda,
                 };
+                if self.view == View::Agenda {
+                    // The agenda starts at the selected day.
+                    self.agenda_start = self.day;
+                }
                 self.go_to(self.day)
             }
             (KeyCode::Left, _) | (_, Some('h')) if !in_list => {
@@ -767,6 +962,110 @@ impl State {
             }
             _ => Vec::new(),
         }
+    }
+
+    fn picker_key(&mut self, key: KeyEvent) -> Vec<Effect> {
+        let rows = self.picker_rows();
+        let Overlay::Calendars(selected) = &mut self.overlay else {
+            return Vec::new();
+        };
+        match (key.code, letter(&key)) {
+            (KeyCode::Esc, _) | (_, Some('q' | 'c')) => self.overlay = Overlay::None,
+            (KeyCode::Up, _) | (_, Some('k')) => *selected = selected.saturating_sub(1),
+            (KeyCode::Down, _) | (_, Some('j')) => *selected = (*selected + 1).min(rows.len() - 1),
+            (KeyCode::Home, _) => *selected = 0,
+            (KeyCode::End, _) => *selected = rows.len() - 1,
+            (KeyCode::Enter, _) | (_, Some(' ')) => {
+                let changes = match rows[*selected] {
+                    PickerRow::All => visibility::exactly(&self.calendars, None),
+                    PickerRow::Group(i) => {
+                        visibility::exactly(&self.calendars, Some(&self.groups[i].calendar_ids))
+                    }
+                    PickerRow::Calendar(i) => {
+                        let c = &self.calendars[i];
+                        HashMap::from([(c.id.clone(), !self.visibility.shown(c))])
+                    }
+                };
+                self.visibility.set(&changes);
+                self.refilter();
+                self.selected = 0;
+                if let Some(search) = &mut self.search {
+                    search.selected = 0;
+                }
+                return vec![Effect::SaveVisibility(changes)];
+            }
+            _ => {}
+        }
+        Vec::new()
+    }
+
+    fn open_themes(&mut self) {
+        if self.themes.is_empty() {
+            self.message = Some("No themes to choose from.".to_owned());
+            return;
+        }
+        let selected = self
+            .themes
+            .iter()
+            .position(|e| e.id == self.theme.id)
+            .unwrap_or(0);
+        self.overlay = Overlay::Themes {
+            selected,
+            previous: Box::new(self.theme.clone()),
+        };
+    }
+
+    /// Up and down preview each theme; Enter keeps it, Esc goes back.
+    fn themes_key(&mut self, key: KeyEvent) -> Vec<Effect> {
+        let count = self.themes.len();
+        let Overlay::Themes { selected, previous } = &mut self.overlay else {
+            return Vec::new();
+        };
+        let moved = match (key.code, letter(&key)) {
+            (KeyCode::Esc, _) | (_, Some('q')) => {
+                self.theme = (**previous).clone();
+                self.overlay = Overlay::None;
+                return Vec::new();
+            }
+            (KeyCode::Up, _) | (_, Some('k')) => selected.saturating_sub(1),
+            (KeyCode::Down, _) | (_, Some('j')) => (*selected + 1).min(count - 1),
+            (KeyCode::Enter, _) => {
+                let entry = &self.themes[*selected];
+                return match &entry.theme {
+                    Ok(theme) => {
+                        self.theme = theme.clone();
+                        self.overlay = Overlay::None;
+                        match &self.config_dir {
+                            Some(dir) => vec![Effect::SaveTheme {
+                                dir: dir.clone(),
+                                id: entry.id.clone(),
+                            }],
+                            None => {
+                                self.message = Some(
+                                    "Theme changed until ucal closes: no config directory (set HOME)."
+                                        .to_owned(),
+                                );
+                                Vec::new()
+                            }
+                        }
+                    }
+                    Err(e) => {
+                        self.message = Some(e.clone());
+                        Vec::new()
+                    }
+                };
+            }
+            _ => return Vec::new(),
+        };
+        *selected = moved;
+        match &self.themes[moved].theme {
+            Ok(theme) => {
+                self.theme = theme.clone();
+                self.message = None;
+            }
+            Err(e) => self.message = Some(e.clone()),
+        }
+        Vec::new()
     }
 
     /// Selects `day` in the current view and loads what it shows.
@@ -1093,14 +1392,15 @@ mod tests {
             range: (start, end),
             result: Ok(events),
         });
-        state.update(Msg::Calendars {
+        state.update(Msg::Calendars(Box::new(CalendarList {
             calendars: vec![
                 calendar("holidays", "Holidays", true),
                 calendar("personal", "Personal", false),
                 calendar("work", "Work", false),
             ],
             default: Some("work".into()),
-        });
+            ..Default::default()
+        })));
         state
     }
 
@@ -1507,6 +1807,188 @@ mod tests {
             (draft.calendar_id.as_str(), *scope),
             ("work", Scope::Series)
         );
+    }
+
+    fn in_calendar(mut o: Occurrence, calendar_id: &str) -> Occurrence {
+        o.calendar_id = calendar_id.into();
+        o
+    }
+
+    #[test]
+    fn the_picker_hides_and_shows_calendars() {
+        let mut state = ready(vec![
+            event("Dentist", "2026-11-14 09:00", 30),
+            in_calendar(event("Review", "2026-11-14 10:00", 30), "work"),
+        ]);
+        state.update(Msg::Calendars(Box::new(CalendarList {
+            calendars: state.calendars.clone(),
+            groups: vec![Group {
+                name: "Job".into(),
+                calendar_ids: vec!["work".into()],
+            }],
+            visibility: {
+                let mut v = Visibility::default();
+                v.set(&HashMap::from([("holidays".to_owned(), false)]));
+                v
+            },
+            ..CalendarList::default()
+        })));
+        assert_eq!(state.hidden_count(), 1);
+        state.update(key('c'));
+        // Rows: All, Job, then Holidays, Personal, Work.
+        assert_eq!(state.picker_rows().len(), 5);
+        for _ in 0..3 {
+            state.update(press(KeyCode::Down));
+        }
+        let effects = state.update(key(' '));
+        assert_eq!(
+            effects,
+            [Effect::SaveVisibility(HashMap::from([(
+                "personal".to_owned(),
+                false
+            )]))]
+        );
+        state.update(key('d'));
+        assert!(
+            matches!(state.overlay, Overlay::Calendars(_)),
+            "d is not a view key here"
+        );
+        assert_eq!(state.on_day(date("2026-11-14")).len(), 1);
+        assert_eq!(state.events[0].title, "Review");
+
+        // The group: exactly its calendars.
+        state.update(press(KeyCode::Home));
+        state.update(press(KeyCode::Down));
+        let effects = state.update(press(KeyCode::Enter));
+        let [Effect::SaveVisibility(changes)] = effects.as_slice() else {
+            panic!("{effects:?}")
+        };
+        assert_eq!(changes.len(), 3);
+        assert_eq!(state.selection(), Selection::Group(0));
+        // All calendars.
+        state.update(press(KeyCode::Up));
+        state.update(press(KeyCode::Enter));
+        assert_eq!(state.selection(), Selection::All);
+        assert_eq!(state.events.len(), 2);
+        state.update(press(KeyCode::Esc));
+        assert!(matches!(state.overlay, Overlay::None));
+
+        // A failed save says so; the choice stays.
+        state.update(Msg::VisibilitySaved(Err("disk full".into())));
+        assert_eq!(
+            state.message.as_deref(),
+            Some("Could not save which calendars are shown: disk full")
+        );
+    }
+
+    #[test]
+    fn hidden_calendars_are_not_searched_or_listed() {
+        let mut state = ready(vec![in_calendar(
+            event("Review", "2026-11-15 10:00", 30),
+            "work",
+        )]);
+        state.update(key('c'));
+        for _ in 0..3 {
+            state.update(press(KeyCode::Down)); // Work (no groups here)
+        }
+        state.update(key(' '));
+        state.update(key('c'));
+        state.update(key('a'));
+        assert!(state.list().is_empty());
+        state.update(key('/'));
+        typed(&mut state, "review");
+        let effects = state.update(press(KeyCode::Enter));
+        let [Effect::Search { generation, .. }] = effects.as_slice() else {
+            panic!("{effects:?}")
+        };
+        state.update(Msg::Found {
+            generation: *generation,
+            result: Ok(vec![in_calendar(
+                event("Review", "2026-11-15 10:00", 30),
+                "work",
+            )]),
+        });
+        assert!(state.selected_event().is_none());
+
+        // Adding to a hidden calendar says where the event went.
+        state.update(press(KeyCode::Esc));
+        state.update(key('n'));
+        let created = CalendarEvent {
+            id: "e".into(),
+            calendar_id: "work".into(),
+            title: "Retro".into(),
+            description: String::new(),
+            location: String::new(),
+            timing: event("x", "2026-11-20 14:00", 30).timing,
+            recurrence: None,
+            series: None,
+            reminders: Vec::new(),
+            sync_status: SyncStatus::Saved,
+            revision: 1,
+            created_at: chrono::Utc::now(),
+            updated_at: chrono::Utc::now(),
+        };
+        state.update(Msg::Created(Ok(Box::new(created))));
+        assert_eq!(
+            state.message.as_deref(),
+            Some("Added “Retro” to Work. That calendar is hidden: press c to show it.")
+        );
+    }
+
+    #[test]
+    fn the_agenda_starts_at_the_selected_day() {
+        let mut state = ready(Vec::new());
+        state.update(press(KeyCode::Down)); // Saturday 21, in the month
+        state.update(key('a'));
+        assert_eq!(state.agenda_start, date("2026-11-21"));
+        // Moving within the agenda keeps its first day; coming back from
+        // another view starts it again at the selected day.
+        state.update(key('m'));
+        state.update(press(KeyCode::Right));
+        state.update(key('a'));
+        assert_eq!(state.agenda_start, date("2026-11-22"));
+    }
+
+    #[test]
+    fn weeks_can_start_on_sunday() {
+        let (state, _) = State::with_week_start(tz(), date("2026-11-14"), Weekday::Sun);
+        assert_eq!(state.range(), (date("2026-11-01"), date("2026-12-06")));
+        let (mut state, _) = State::with_week_start(tz(), date("2026-11-14"), Weekday::Sun);
+        state.update(key('w'));
+        assert_eq!(state.range(), (date("2026-11-08"), date("2026-11-15")));
+    }
+
+    #[test]
+    fn the_theme_picker_previews_saves_and_goes_back() {
+        let mut state = ready(Vec::new());
+        state.themes = crate::theme::Library::new(None).entries(crate::theme::Depth::True);
+        state.config_dir = Some("/config".into());
+        state.update(press(KeyCode::Char('T')));
+        assert!(matches!(state.overlay, Overlay::Themes { selected: 0, .. }));
+        state.update(press(KeyCode::Down));
+        state.update(press(KeyCode::Down));
+        assert_eq!(state.theme.id, "classic-terminal", "previewed");
+        let effects = state.update(press(KeyCode::Enter));
+        assert_eq!(
+            effects,
+            [Effect::SaveTheme {
+                dir: "/config".into(),
+                id: "classic-terminal".into()
+            }]
+        );
+        assert!(matches!(state.overlay, Overlay::None));
+        state.update(Msg::ThemeSaved(Ok(())));
+        assert_eq!(state.message.as_deref(), Some("Theme: Classic Terminal."));
+        // Esc goes back to the theme before.
+        state.update(press(KeyCode::Char('T')));
+        state.update(press(KeyCode::Up));
+        assert_eq!(state.theme.id, "quiet-grid");
+        assert!(state.update(press(KeyCode::Esc)).is_empty());
+        assert_eq!(state.theme.id, "classic-terminal");
+        // t is still today.
+        assert!(matches!(state.overlay, Overlay::None));
+        state.update(key('t'));
+        assert!(matches!(state.overlay, Overlay::None));
     }
 
     #[test]

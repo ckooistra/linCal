@@ -1,0 +1,27 @@
+# Plum, with events filled in their calendar's colour.
+name = "Calendar Colors"
+
+# Keys left out come from this theme.
+extends = "terminal"
+
+[colors]
+text           = "#f3e6f5"
+muted          = "#a58aa8"
+background     = "#2a0f2c"
+accent         = "#f0a8f5"
+accent_text    = "#2a0f2c"
+selection      = "#f0a8f5"
+selection_text = "#2a0f2c"
+today          = "#f0a8f5"
+border         = "#c98bd0"
+grid           = "#6e4a72"
+warning        = "#ffd166"
+error          = "#ff6b6b"
+
+[style]
+borders      = "rounded"
+month_grid   = "boxes"
+event_marker = "●"
+event_fill   = "calendar"
+hour_lines   = "solid"
+view_label   = "block"

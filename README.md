@@ -63,6 +63,12 @@ A fast, local-first, free and open-source desktop calendar for Linux (KDE Plasma
 
 **Full screen:** `ucal` on its own opens month, week, day and agenda views.
 
+- **Month:** the weeks the month needs, with today underlined and the selected date filled. Events over several days are drawn as one band per week, with `◂` and `▸` where they carry on into the week before or after. A day with more events than fit ends with "+N more".
+- **Week and day:** events over a day or more in a row at the top. Everything else is on an hour-by-hour timeline, side by side where events overlap. The hours are the desktop app's working hours (08:00–18:00) or the whole day, widened to include the day's events. The view scrolls to keep the selected event in sight, and a line marks the current time.
+- **Agenda:** from the selected date, with the date on the left and a time column of one width so titles line up.
+- **Details pane:** on wide terminals, a pane beside the day, week and agenda shows the selected event; **i** shows or hides it. On narrow terminals, **Enter** opens the same details.
+- **Themes:** **T** chooses one, showing each on the calendar as you move through the list. Eleven are built in; `terminal`, the default, follows your terminal's colours. You can write your own: see [docs/ucal-themes.md](docs/ucal-themes.md). `ucal themes` lists them. `week_start = "sunday"` in `~/.config/ucal/config.toml` starts weeks on Sunday.
+
 | Keys | |
 |---|---|
 | **m w d a** | month, week, day, agenda |
@@ -71,10 +77,13 @@ A fast, local-first, free and open-source desktop calendar for Linux (KDE Plasma
 | **↑ ↓** (k j) | previous or next event (a week in the month view) |
 | **PgUp PgDn** ([ ]) | previous or next month, week, day or agenda page |
 | **Enter** | open the day (month view) or the event's details |
+| **i** | show or hide the details pane (wide terminals) |
 | **n** | new event: title, date, time, length, calendar, location |
 | **e** | change the selected event (also from its details) |
 | **x** or **Delete** | delete the selected event, after asking |
 | **/** or **Ctrl+F** | search |
+| **c** | choose the calendars shown: all, a calendar group, or each calendar (Space shows or hides) |
+| **T** | choose the theme |
 | **s** | sync now (it also syncs in the background, as the desktop app does) |
 | **r** | read again from the database, for example after changes in the desktop app |
 | **?** | all the keys |
@@ -87,17 +96,20 @@ Queries and syncing run in the background, so the screen answers keys while they
 ```sh
 ucal agenda                              # the next 7 days
 ucal agenda mon --days 5                 # Monday to Friday
+ucal agenda -c Work -c Home              # only these calendars, even if hidden
 ucal search dentist
 ucal add "Dentist" fri 14:00 --for 45m -l "Main St" --remind 1h
 ucal add "Standup" tomorrow 9:30-9:45 -c Work
 ucal add "Holiday" 2026-12-24 --for 3d   # no time: all day
 ucal import team.ics -c Work
-ucal calendars                           # calendars, and accounts that need attention
+ucal calendars                           # calendars (hidden ones marked), and accounts that need attention
+ucal themes                              # the themes; `ucal themes show NAME` prints one to copy
 ucal sync
 ```
 
 - Dates: `today`, `tomorrow`, a weekday (`fri`, the next one, today included) or `2026-12-24`. Times: `14:00`, `2:30pm`, or a span such as `22:00-1am`. Lengths: `45m`, `1h30m`, `2d`.
 - `-c` takes a calendar name. Use `Account/Name` when two accounts have a calendar of the same name. Without `-c`, events go to the desktop app's default calendar.
+- `ucal` shows the same calendars as the desktop app: a calendar hidden in one is hidden in the other. Choose them with **c** in the full-screen view, or in the desktop app (sidebar or Settings › Calendars); calendar groups made in the desktop app appear under **c** too. `ucal agenda` and `ucal search` leave hidden calendars out and say so when that leaves nothing, and `-c` shows a calendar for one command without changing the choice. Hidden calendars still sync and still take new events. The desktop app reads choices made in `ucal` when it next starts.
 - Sync problems are never hidden: the agenda ends with a warning when an account needs attention, and `ucal sync` exits with status 1 if an account fails.
 - Events added in a synchronized calendar upload on the next sync: run `ucal sync`, or the desktop app does it within 5 minutes. The two programs never sync the same account at the same time (see [docs/synchronization.md](docs/synchronization.md#two-programs-one-database)).
 - When the output isn't a terminal (a pipe or a script), `ucal` alone prints the agenda instead of opening the full-screen view.

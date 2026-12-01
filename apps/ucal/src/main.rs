@@ -6,10 +6,13 @@
 //! `calendar-storage` or `calendar-sync` and prints the result.
 
 mod calendars;
+mod config;
 mod show;
+mod theme;
 mod tui;
+mod visibility;
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::error::Error;
 use std::io::IsTerminal;
 use std::path::PathBuf;
@@ -45,12 +48,14 @@ const EXAMPLES: &str = "Examples:
   ucal                                   the calendar, full screen (? shows the keys)
   ucal agenda                            the next 7 days, printed
   ucal agenda mon --days 5               Monday to Friday
+  ucal agenda -c Work                    only the Work calendar
   ucal search dentist
   ucal add \"Dentist\" fri 14:00 --for 45m
   ucal add \"Standup\" tomorrow 9:30-9:45 -c Work --remind 5m
   ucal add \"Holiday\" 2026-12-24 --for 3d
   ucal import team.ics -c Work
-  ucal sync";
+  ucal sync
+  ucal themes                            the themes (T chooses one in the full-screen view)";
 
 #[derive(Subcommand)]
 enum Command {
@@ -62,11 +67,17 @@ enum Command {
         /// How many days to show
         #[arg(short, long, default_value_t = 7, value_parser = clap::value_parser!(u16).range(1..=366))]
         days: u16,
+        /// Only this calendar, even if hidden (can be repeated; default: the shown calendars)
+        #[arg(short, long)]
+        calendar: Vec<String>,
     },
     /// Find events whose title, location or description contain every word
     Search {
         #[arg(required = true)]
         words: Vec<String>,
+        /// Only this calendar, even if hidden (can be repeated; default: the shown calendars)
+        #[arg(short, long)]
+        calendar: Vec<String>,
     },
     /// Add an event (all day when no time is given)
     Add {
@@ -97,10 +108,21 @@ enum Command {
         #[arg(short, long)]
         calendar: Option<String>,
     },
-    /// List calendars, and accounts that need attention
+    /// List calendars (and which are hidden), and accounts that need attention
     Calendars,
     /// Synchronize every account now
     Sync,
+    /// List the themes of the full-screen view, or print one to copy
+    Themes {
+        #[command(subcommand)]
+        action: Option<ThemesAction>,
+    },
+}
+
+#[derive(Subcommand)]
+enum ThemesAction {
+    /// Print a theme's file, to start your own from it
+    Show { name: String },
 }
 
 /// Everything the commands share.
@@ -210,6 +232,28 @@ impl App {
         Ok(calendar.clone())
     }
 
+    /// The calendars to show: those named with `--calendar`, else the
+    /// ones shown in the desktop app. Also the names of hidden calendars
+    /// left out (none when calendars were named).
+    async fn shown(&self, names: &[String]) -> Fallible<(HashSet<String>, Vec<String>)> {
+        let (accounts, calendars) = self.calendars().await?;
+        if !names.is_empty() {
+            let named = names
+                .iter()
+                .map(|n| calendars::find(n, &calendars, &accounts).map(|c| c.id.clone()))
+                .collect::<Result<_, _>>()?;
+            return Ok((named, Vec::new()));
+        }
+        let visibility =
+            visibility::Visibility::from_settings(&self.store.settings().await?, &accounts);
+        let (shown, hidden): (Vec<&Calendar>, Vec<&Calendar>) =
+            calendars.iter().partition(|c| visibility.shown(c));
+        Ok((
+            shown.into_iter().map(|c| c.id.clone()).collect(),
+            hidden.into_iter().map(|c| c.name.clone()).collect(),
+        ))
+    }
+
     /// One line if any account needs attention, so problems are never hidden.
     async fn attention_hint(&self) -> Fallible<Option<String>> {
         let statuses = self.store.account_statuses().await?;
@@ -234,11 +278,13 @@ impl App {
         ))
     }
 
-    async fn agenda(&self, date: &str, days: u16) -> Fallible<()> {
+    async fn agenda(&self, date: &str, days: u16, names: &[String]) -> Fallible<()> {
         let first = parse_date(date, self.today)?;
         let last = first + Duration::days(i64::from(days));
         let range = TimeRange::new(date_start(&self.tz, first), date_start(&self.tz, last));
-        let found = self.store.query_range(range, self.tz).await?;
+        let (shown, hidden) = self.shown(names).await?;
+        let mut found = self.store.query_range(range, self.tz).await?;
+        found.retain(|o| shown.contains(&o.calendar_id));
         if found.is_empty() {
             let span = if days == 1 {
                 format!("on {}", first.format("%a %-d %b"))
@@ -250,6 +296,13 @@ impl App {
                 )
             };
             println!("No events {span}.");
+            if !hidden.is_empty() {
+                let note = format!(
+                    "Hidden calendars are not shown: {}. Add `-c NAME` to see one.",
+                    hidden.join(", ")
+                );
+                println!("{}", self.style.dim(&note));
+            }
         } else {
             let all: Vec<_> = first.iter_days().take(usize::from(days)).collect();
             print!("{}", self.render(&all, &found).await?);
@@ -260,7 +313,7 @@ impl App {
         Ok(())
     }
 
-    async fn search(&self, words: &[String]) -> Fallible<()> {
+    async fn search(&self, words: &[String], names: &[String]) -> Fallible<()> {
         const LIMIT: usize = 100;
         let text = words.join(" ");
         // A year back and two ahead: what a person is likely to look for.
@@ -268,12 +321,25 @@ impl App {
             date_start(&self.tz, self.today - Duration::days(366)),
             date_start(&self.tz, self.today + Duration::days(2 * 366)),
         );
-        let found = self
+        let (shown, hidden) = self.shown(names).await?;
+        let mut found = self
             .store
             .search(&text, range, self.tz, LIMIT, false)
             .await?;
+        let complete = found.len() < LIMIT;
+        found.retain(|o| shown.contains(&o.calendar_id));
+        // As in the desktop app, hidden calendars are not searched; say so.
+        let note = (!hidden.is_empty()).then(|| {
+            self.style.dim(&format!(
+                "Hidden calendars are not searched: {}. Add `-c NAME` to search one.",
+                hidden.join(", ")
+            ))
+        });
         if found.is_empty() {
             println!("Nothing found for “{text}”.");
+            if let Some(note) = note {
+                println!("{note}");
+            }
             return Ok(());
         }
         // Results are sorted by start; each is listed on the day it starts.
@@ -295,8 +361,11 @@ impl App {
             shown += &self.render(&[day], &starting).await?;
         }
         print!("{shown}");
-        if found.len() == LIMIT {
+        if !complete {
             println!("\nShowing the first {LIMIT}; add words to narrow the search.");
+        }
+        if let Some(note) = note {
+            println!("\n{note}");
         }
         Ok(())
     }
@@ -324,6 +393,11 @@ fn main() -> ExitCode {
 }
 
 async fn run(command: Option<Command>) -> Fallible<ExitCode> {
+    // Themes need no database.
+    if let Some(Command::Themes { action }) = &command {
+        themes(action.as_ref())?;
+        return Ok(ExitCode::SUCCESS);
+    }
     let mut app = App::open().await?;
     let command = match command {
         Some(command) => command,
@@ -335,11 +409,16 @@ async fn run(command: Option<Command>) -> Fallible<ExitCode> {
         None => Command::Agenda {
             date: "today".into(),
             days: 7,
+            calendar: Vec::new(),
         },
     };
     match command {
-        Command::Agenda { date, days } => app.agenda(&date, days).await?,
-        Command::Search { words } => app.search(&words).await?,
+        Command::Agenda {
+            date,
+            days,
+            calendar,
+        } => app.agenda(&date, days, &calendar).await?,
+        Command::Search { words, calendar } => app.search(&words, &calendar).await?,
         Command::Add {
             title,
             date,
@@ -403,6 +482,7 @@ async fn run(command: Option<Command>) -> Fallible<ExitCode> {
             let default = calendars::default(&calendars, settings.get("defaultCalendar"))
                 .ok()
                 .map(|c| c.id.clone());
+            let visibility = visibility::Visibility::from_settings(&settings, &accounts);
             for (i, account) in accounts.iter().enumerate() {
                 if i > 0 {
                     println!();
@@ -424,13 +504,25 @@ async fn run(command: Option<Command>) -> Fallible<ExitCode> {
                     if default.as_deref() == Some(c.id.as_str()) {
                         line += &app.style.dim("  default");
                     }
+                    if !visibility.shown(c) {
+                        line += &app.style.dim("  hidden");
+                    }
                     println!("{line}");
                 }
                 for note in status.map(show::attention).unwrap_or_default() {
                     println!("  {note}");
                 }
             }
+            if calendars.iter().any(|c| !visibility.shown(c)) {
+                println!(
+                    "\n{}",
+                    app.style.dim(
+                        "Hidden calendars still sync. Show them with c in `ucal`, or in the desktop app."
+                    )
+                );
+            }
         }
+        Command::Themes { .. } => unreachable!("handled before opening the database"),
         Command::Sync => {
             let accounts = app.store.remote_accounts().await?;
             if accounts.is_empty() {
@@ -474,6 +566,47 @@ async fn run(command: Option<Command>) -> Fallible<ExitCode> {
 }
 
 /// The day an event starts on, as seen in `tz`.
+/// `ucal themes`: the themes, the one in use marked; or one theme's file.
+fn themes(action: Option<&ThemesAction>) -> Fallible<()> {
+    let dir = config::dir();
+    let library = theme::Library::new(dir.as_ref().map(|d| d.join("themes")));
+    if let Some(ThemesAction::Show { name }) = action {
+        let (_, text) = library.source(name)?;
+        print!("{text}");
+        return Ok(());
+    }
+    let (config, problem) = config::load(dir.as_deref());
+    let style = Style {
+        color: std::io::stdout().is_terminal()
+            && std::env::var_os("NO_COLOR").is_none_or(|v| v.is_empty()),
+    };
+    for entry in library.entries(theme::Depth::True) {
+        let mark = if entry.id == config.theme { "*" } else { " " };
+        let (name, note) = match (&entry.theme, &entry.source) {
+            (Ok(t), theme::Source::BuiltIn) => (t.name.clone(), "built in".to_owned()),
+            (Ok(t), theme::Source::File(path)) => (t.name.clone(), path.display().to_string()),
+            (Err(e), _) => (entry.id.clone(), format!("⚠ {e}")),
+        };
+        println!("{mark} {name:<18} {:<18} {}", entry.id, style.dim(&note));
+    }
+    if let Some(problem) = problem {
+        println!("\n⚠ {problem}");
+    }
+    match library.dir() {
+        Some(dir) => println!(
+            "\n{}",
+            style.dim(&format!(
+                "Your own themes go in {}/NAME.toml. Start from one: `ucal themes show quiet-grid > {}/mine.toml`. Choose with T in `ucal`, or theme = \"NAME\" in {}.",
+                dir.display(),
+                dir.display(),
+                dir.parent().unwrap_or(dir).join(config::FILE).display()
+            ))
+        ),
+        None => println!("\nSet HOME to keep themes of your own."),
+    }
+    Ok(())
+}
+
 fn start_day(timing: &EventTiming, tz: &Tz) -> NaiveDate {
     match timing {
         EventTiming::AllDay { start_date, .. } => *start_date,

@@ -1,0 +1,28 @@
+# Greens, with every other week shaded.
+name = "Week Bands"
+
+# Keys left out come from this theme.
+extends = "terminal"
+
+[colors]
+text                      = "#e3ecdf"
+muted                     = "#8ea489"
+background                = "#161a16"
+accent                    = "#9be38a"
+accent_text               = "#10210c"
+selection                 = "#3d6b33"
+selection_text            = "#f0fff0"
+today                     = "#9be38a"
+border                    = "#9be38a"
+grid                      = "#3e5a38"
+alternate_week_background = "#21331e"
+warning                   = "#f2d24a"
+error                     = "#ff7a6b"
+
+[style]
+borders      = "plain"
+month_grid   = "boxes"
+event_marker = ""
+event_fill   = "calendar"
+hour_lines   = "solid"
+view_label   = "brackets"

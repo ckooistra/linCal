@@ -1,0 +1,27 @@
+# Navy and coral, with a rail of dates beside the agenda.
+name = "Date Rail"
+
+# Keys left out come from this theme.
+extends = "terminal"
+
+[colors]
+text           = "#e8edf3"
+muted          = "#8995a5"
+background     = "#1e2633"
+accent         = "#f59e7f"
+accent_text    = "#1e2633"
+selection      = "#f59e7f"
+selection_text = "#1e2633"
+today          = "#f59e7f"
+border         = "#c3ccd8"
+grid           = "#4a5566"
+warning        = "#ffd166"
+error          = "#ff7a7a"
+
+[style]
+borders      = "plain"
+month_grid   = "boxes"
+event_marker = ""
+event_fill   = "calendar"
+hour_lines   = "solid"
+view_label   = "block"

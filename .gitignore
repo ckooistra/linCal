@@ -5,3 +5,4 @@ apps/desktop/src-tauri/gen/schemas/
 *.log
 __pycache__/
 AUDIT_REPORT.md
+/images

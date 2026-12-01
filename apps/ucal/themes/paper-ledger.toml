@@ -1,0 +1,27 @@
+# Dark red ink on cream paper: a light theme.
+name = "Paper Ledger"
+
+# Keys left out come from this theme.
+extends = "terminal"
+
+[colors]
+text           = "#1f1a17"
+muted          = "#857868"
+background     = "#f6f0e6"
+accent         = "#6e0f24"
+accent_text    = "#f6f0e6"
+selection      = "#6e0f24"
+selection_text = "#f6f0e6"
+today          = "#6e0f24"
+border         = "#6e0f24"
+grid           = "#b8ab98"
+warning        = "#9a5b00"
+error          = "#b00020"
+
+[style]
+borders      = "rounded"
+month_grid   = "boxes"
+event_marker = ""
+event_fill   = "marker"
+hour_lines   = "solid"
+view_label   = "block"

@@ -1,0 +1,27 @@
+# Follows your terminal's colour scheme, light or dark: only the 16 ANSI colours.
+# The default theme, and the base of every theme without `extends`.
+name = "Terminal"
+
+[colors]
+text                      = "default"
+muted                     = "bright-black"
+background                = "default"
+accent                    = "yellow"
+accent_text               = "black"
+selection                 = "default"
+selection_text            = "default"
+today                     = "yellow"
+border                    = "bright-black"
+grid                      = "bright-black"
+weekend_background        = "default"
+alternate_week_background = "default"
+warning                   = "yellow"
+error                     = "red"
+
+[style]
+borders      = "rounded"
+month_grid   = "separators"
+event_marker = "▌"
+event_fill   = "marker"
+hour_lines   = "dotted"
+view_label   = "brackets"

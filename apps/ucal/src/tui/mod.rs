@@ -8,6 +8,7 @@
 //! the screen answers keys even while the database or the network works.
 
 mod draw;
+mod layout;
 mod state;
 
 use std::sync::Arc;
@@ -21,7 +22,7 @@ use ratatui::crossterm::event::{self, Event, KeyEventKind};
 use tokio::sync::mpsc::UnboundedSender;
 
 use crate::{App, Fallible};
-use state::{Effect, Msg, Scope, State};
+use state::{CalendarList, Effect, Msg, Scope, State};
 
 /// How often accounts are checked when nothing else triggers a sync, as in
 /// the desktop app.
@@ -77,8 +78,21 @@ pub async fn run(app: App) -> Fallible<()> {
         }
     });
 
-    let (mut state, effects) = State::new(tz, today);
-    state.colors = style.color;
+    // Options and the theme: problems are shown, never fatal.
+    let config_dir = crate::config::dir();
+    let (config, mut problem) = crate::config::load(config_dir.as_deref());
+    let depth = crate::theme::Depth::detect(style.color);
+    let library = crate::theme::Library::new(config_dir.as_ref().map(|d| d.join("themes")));
+    let theme = library.load(&config.theme, depth).unwrap_or_else(|e| {
+        problem.get_or_insert(e);
+        crate::theme::Theme::fallback(depth)
+    });
+
+    let (mut state, effects) = State::with_week_start(tz, today, config.week_start);
+    state.theme = theme;
+    state.themes = library.entries(depth);
+    state.config_dir = config_dir;
+    state.message = problem;
     for effect in effects {
         perform(effect, &store, &sender, &scheduler, tz);
     }
@@ -215,15 +229,42 @@ fn perform(
         }
         Effect::Calendars => {
             tokio::spawn(async move {
-                let calendars = store.list_calendars().await;
-                let default = store.settings().await.ok().and_then(|s| {
-                    s.get("defaultCalendar")
-                        .and_then(|v| v.as_str())
-                        .map(str::to_owned)
-                });
-                if let Ok(calendars) = calendars {
-                    send(Msg::Calendars { calendars, default });
+                let list = async {
+                    let calendars = store.list_calendars().await?;
+                    let accounts = store.list_accounts().await?;
+                    let settings = store.settings().await?;
+                    Ok::<_, calendar_storage::StorageError>(CalendarList {
+                        default: settings
+                            .get("defaultCalendar")
+                            .and_then(|v| v.as_str())
+                            .map(str::to_owned),
+                        visibility: crate::visibility::Visibility::from_settings(
+                            &settings, &accounts,
+                        ),
+                        groups: crate::visibility::groups(&settings),
+                        day_hours: state::DayHours::from_setting(settings.get("dayHours")),
+                        calendars,
+                        accounts,
+                    })
                 }
+                .await;
+                if let Ok(list) = list {
+                    send(Msg::Calendars(Box::new(list)));
+                }
+            });
+        }
+        Effect::SaveTheme { dir, id } => {
+            // A small file: written on a blocking thread all the same.
+            tokio::task::spawn_blocking(move || {
+                send(Msg::ThemeSaved(crate::config::save(&dir, "theme", &id)));
+            });
+        }
+        Effect::SaveVisibility(changes) => {
+            tokio::spawn(async move {
+                let result = crate::visibility::save(&store, &changes)
+                    .await
+                    .map_err(|e| e.to_string());
+                send(Msg::VisibilitySaved(result));
             });
         }
         Effect::Statuses => {

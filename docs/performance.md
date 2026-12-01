@@ -48,6 +48,19 @@ Whatever remains after JS + layout is paint and compositing, plus any async foll
 
 The scenarios run at 100, 1,000 and 5,000 events.
 
+## Results: `ucal` redesigned views and themes, 2026-12-01
+
+The same benchmark after the redesign. The views are now a month of only the weeks it needs, with bands for events over several days, and a timeline for the week and day (overlap lanes, the all-day row). Every colour now comes from a theme. 200 × 60 cells, release build, same VM, 40 draws per view, `terminal` theme. The month of June 2026 now needs five weeks, not six, so fewer occurrences are loaded than before.
+
+| p50 / p95 ms | 100 events (184 occurrences) | 1,000 (538) | 5,000 (2,024) | Target |
+|---|---|---|---|---|
+| month | 1.3 / 1.4 | 2.6 / 2.8 | 8.4 / 8.8 | < 50 (month navigation) |
+| week | 0.7 / 0.8 | 0.9 / 1.1 | 2.6 / 2.7 | < 50 |
+| day | 0.6 / 0.6 | 0.7 / 0.7 | 1.4 / 1.4 | < 50 |
+| agenda (28 days) | 1.5 / 1.6 | 3.2 / 3.4 | 10.9 / 11.1 | < 100 |
+
+Every view stays well inside its target. The agenda is now the slowest view at 5,000 events, because it measures each row's text for alignment and truncation; it is still nine times faster than the target.
+
 ## Results: `ucal` full-screen view, 2026-11-14
 
 Time to draw one screen (200 × 60 cells) after moving a day, with the simulated datasets loaded as the view loads them (the visible days plus as many on each side). Release build, same QEMU VM (8 vCPUs), ratatui's in-memory test backend, so the terminal's own output time is not included. 40 draws per view. Reproduce with `cargo test --release -p ucal -- --ignored --nocapture drawing_time`.

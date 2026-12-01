@@ -1,0 +1,27 @@
+# Amber on charcoal, with quiet rules between the weeks.
+name = "Quiet Grid"
+
+# Keys left out come from this theme.
+extends = "terminal"
+
+[colors]
+text           = "#e8e2d4"
+muted          = "#8a8170"
+background     = "#1c1a17"
+accent         = "#f5b83d"
+accent_text    = "#1c1a17"
+selection      = "#f5b83d"
+selection_text = "#1c1a17"
+today          = "#f5b83d"
+border         = "#d8d0bf"
+grid           = "#9c7a32"
+warning        = "#f5b83d"
+error          = "#ff6b5b"
+
+[style]
+borders      = "plain"
+month_grid   = "separators"
+event_marker = "▌"
+event_fill   = "calendar"
+hour_lines   = "dotted"
+view_label   = "block"

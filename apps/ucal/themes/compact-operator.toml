@@ -1,0 +1,27 @@
+# Graphite and muted lime.
+name = "Compact Operator"
+
+# Keys left out come from this theme.
+extends = "terminal"
+
+[colors]
+text           = "#d7dcd4"
+muted          = "#7d857c"
+background     = "#1b1e1f"
+accent         = "#b8f24a"
+accent_text    = "#1b1e1f"
+selection      = "#b8f24a"
+selection_text = "#1b1e1f"
+today          = "#b8f24a"
+border         = "#c8cfc4"
+grid           = "#4a524a"
+warning        = "#f2c94a"
+error          = "#ff6b5b"
+
+[style]
+borders      = "plain"
+month_grid   = "boxes"
+event_marker = "|"
+event_fill   = "marker"
+hour_lines   = "solid"
+view_label   = "brackets"

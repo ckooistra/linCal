@@ -1,0 +1,27 @@
+# Lavender on ink, with a details pane beside the day.
+name = "Linked Panes"
+
+# Keys left out come from this theme.
+extends = "terminal"
+
+[colors]
+text           = "#e9e3f7"
+muted          = "#8f86a6"
+background     = "#15121f"
+accent         = "#c9a3f7"
+accent_text    = "#15121f"
+selection      = "#c9a3f7"
+selection_text = "#15121f"
+today          = "#c9a3f7"
+border         = "#c9a3f7"
+grid           = "#4c4166"
+warning        = "#ffd166"
+error          = "#ff7a8a"
+
+[style]
+borders      = "rounded"
+month_grid   = "boxes"
+event_marker = "▌"
+event_fill   = "marker"
+hour_lines   = "solid"
+view_label   = "block"

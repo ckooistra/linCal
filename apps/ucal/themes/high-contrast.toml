@@ -1,0 +1,27 @@
+# White on black with a blue selection, for the clearest reading.
+name = "High Contrast"
+
+# Keys left out come from this theme.
+extends = "terminal"
+
+[colors]
+text           = "#ffffff"
+muted          = "#d0d0d0"
+background     = "#000000"
+accent         = "#2a46ff"
+accent_text    = "#ffffff"
+selection      = "#2a46ff"
+selection_text = "#ffffff"
+today          = "#ffd700"
+border         = "#ffffff"
+grid           = "#ffffff"
+warning        = "#ffd700"
+error          = "#ff5050"
+
+[style]
+borders      = "thick"
+month_grid   = "boxes"
+event_marker = "|"
+event_fill   = "marker"
+hour_lines   = "solid"
+view_label   = "block"

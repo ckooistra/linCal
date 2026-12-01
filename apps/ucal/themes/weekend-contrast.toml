@@ -1,0 +1,28 @@
+# Slate and mint, with the weekend shaded.
+name = "Weekend Contrast"
+
+# Keys left out come from this theme.
+extends = "terminal"
+
+[colors]
+text               = "#e4e8ee"
+muted              = "#8f98a5"
+background         = "#262b33"
+accent             = "#7fe0b2"
+accent_text        = "#1d2a24"
+selection          = "#2f5a48"
+selection_text     = "#e4e8ee"
+today              = "#7fe0b2"
+border             = "#c9d0da"
+grid               = "#59616d"
+weekend_background = "#353c47"
+warning            = "#ffd166"
+error              = "#ff7a7a"
+
+[style]
+borders      = "plain"
+month_grid   = "boxes"
+event_marker = "▎"
+event_fill   = "marker"
+hour_lines   = "dotted"
+view_label   = "block"

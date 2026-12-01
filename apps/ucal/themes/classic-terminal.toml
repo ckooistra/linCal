@@ -1,0 +1,27 @@
+# Cyan on deep blue, in boxes.
+name = "Classic Terminal"
+
+# Keys left out come from this theme.
+extends = "terminal"
+
+[colors]
+text           = "#e6f6ff"
+muted          = "#7a93a8"
+background     = "#06213a"
+accent         = "#19e3f0"
+accent_text    = "#06213a"
+selection      = "#19e3f0"
+selection_text = "#06213a"
+today          = "#19e3f0"
+border         = "#19e3f0"
+grid           = "#5b7c99"
+warning        = "#ffd166"
+error          = "#ff6b6b"
+
+[style]
+borders      = "plain"
+month_grid   = "boxes"
+event_marker = "|"
+event_fill   = "marker"
+hour_lines   = "solid"
+view_label   = "brackets"
