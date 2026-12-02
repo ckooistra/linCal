@@ -1448,6 +1448,9 @@ impl State {
             }
             (TIME, KeyCode::Up) => step_time(form, if shift { 60 } else { 15 }),
             (TIME, KeyCode::Down) => step_time(form, if shift { -60 } else { -15 }),
+            // Konsole keeps Shift+↑↓ for scrolling: PgUp/PgDn move an hour.
+            (TIME, KeyCode::PageUp) => step_time(form, 60),
+            (TIME, KeyCode::PageDown) => step_time(form, -60),
             (LENGTH, KeyCode::Up) => step_length(form, 1),
             (LENGTH, KeyCode::Down) => step_length(form, -1),
             _ => false,
@@ -1650,18 +1653,36 @@ fn step_time(form: &mut Form, minutes: i64) -> bool {
     true
 }
 
+/// The usual lengths, in minutes: whole days for an all-day event, from
+/// 15 minutes up to a day otherwise.
+pub fn length_steps(all_day: bool) -> Vec<i64> {
+    if all_day {
+        (1..=14).map(|d| d * 1440).collect()
+    } else {
+        vec![
+            15, 30, 45, 60, 90, 120, 150, 180, 240, 300, 360, 480, 720, 1440,
+        ]
+    }
+}
+
+/// The length the form's event will have, in minutes: as typed, from an
+/// end time typed, or the default (an hour, or a day when all day).
+pub fn form_length(form: &Form) -> i64 {
+    let all_day = form.values[TIME].trim().is_empty();
+    parse_length(&form.values[LENGTH])
+        .ok()
+        .or_else(|| match parse_time_span(&form.values[TIME]) {
+            Ok((_, Some(length))) if !all_day => Some(length),
+            _ => None,
+        })
+        .map_or(if all_day { 1440 } else { 60 }, |l| l.num_minutes())
+}
+
 /// The next longer (`direction` 1) or shorter (-1) usual length: whole
 /// days for an all-day event, from 15 minutes up to a day otherwise.
 fn step_length(form: &mut Form, direction: i32) -> bool {
-    const TIMED: [i64; 14] = [
-        15, 30, 45, 60, 90, 120, 150, 180, 240, 300, 360, 480, 720, 1440,
-    ];
     let all_day = form.values[TIME].trim().is_empty();
-    let steps: Vec<i64> = if all_day {
-        (1..=14).map(|d| d * 1440).collect()
-    } else {
-        TIMED.to_vec()
-    };
+    let steps = length_steps(all_day);
     // A time typed with an end (14:00-15:30) gives the length; the length
     // field takes it over.
     let mut current = parse_length(&form.values[LENGTH])
@@ -2604,6 +2625,19 @@ mod tests {
         assert_eq!(
             form_after(&mut state, TIME, &typed_then("2pm", &[shift(KeyCode::Up)])),
             "15:00"
+        );
+        // PgUp/PgDn: an hour (Konsole keeps Shift+↑↓ for scrolling).
+        assert_eq!(
+            form_after(&mut state, TIME, &typed_then("2pm", &[k(KeyCode::PageUp)])),
+            "15:00"
+        );
+        assert_eq!(
+            form_after(
+                &mut state,
+                TIME,
+                &typed_then("2pm", &[k(KeyCode::PageDown)])
+            ),
+            "13:00"
         );
         // An end typed moves with the start.
         assert_eq!(

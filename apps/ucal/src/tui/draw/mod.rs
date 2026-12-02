@@ -394,7 +394,7 @@ fn form_popup(frame: &mut Frame, state: &State, form: &Form) {
     }
     let hint = match form.focus {
         DATE => " ←→ day · ↑↓ week · PgUp/PgDn month · Enter choose ",
-        TIME => " ↑↓ 15 min · Shift+↑↓ hour · Enter choose ",
+        TIME => " ↑↓ 15 min · PgUp/PgDn hour · Enter choose ",
         LENGTH => " ↑↓ longer or shorter · Enter choose ",
         CALENDAR => " ←→ calendar · Tab next · Enter save · Esc cancel ",
         _ => " Tab next · Enter save · Esc cancel ",
@@ -405,9 +405,14 @@ fn form_popup(frame: &mut Frame, state: &State, form: &Form) {
             .wrap(Wrap { trim: false }),
         rect,
     );
-    if form.focus == DATE {
-        let day = calendar_core::input::parse_date(&form.values[DATE], state.today).ok();
-        mini_month(frame, state, rect, day);
+    match form.focus {
+        DATE => {
+            let day = calendar_core::input::parse_date(&form.values[DATE], state.today).ok();
+            mini_month(frame, state, rect, day);
+        }
+        TIME => time_list(frame, state, rect, form),
+        LENGTH => length_list(frame, state, rect, form),
+        _ => {}
     }
     if let Some((x, y)) = cursor
         && x < rect.right()
@@ -417,6 +422,108 @@ fn form_popup(frame: &mut Frame, state: &State, form: &Form) {
     }
 }
 
+/// Where a picker goes: right of the form; else inside its right side
+/// under the date, over only the example text of the fields not being
+/// typed in.
+fn beside(frame: &Frame, form: Rect, width: u16, height: u16) -> Rect {
+    let area = frame.area();
+    let (x, y) = if form.right() + width <= area.right() {
+        (form.right(), form.y)
+    } else {
+        (form.right().saturating_sub(width + 1), form.y + 2)
+    };
+    Rect::new(x, y, width, height).intersection(area)
+}
+
+/// A short list beside the form, the chosen row highlighted (none when
+/// nothing is chosen yet), with a note at the bottom.
+fn pick_list(
+    frame: &mut Frame,
+    state: &State,
+    form: Rect,
+    title: &str,
+    rows: &[String],
+    chosen: Option<usize>,
+    note: &str,
+) {
+    let theme = &state.theme;
+    let width = 16;
+    let rect = beside(frame, form, width, rows.len() as u16 + 2);
+    let block = popup_block(frame, theme, rect, title)
+        .title_bottom(Line::styled(note.to_owned(), theme.muted()));
+    let inner = block.inner(rect);
+    frame.render_widget(block, rect);
+    let buf = frame.buffer_mut();
+    for (i, row) in rows.iter().enumerate() {
+        let y = inner.y + i as u16;
+        let style = if Some(i) == chosen {
+            repeat(buf, inner.x, y, inner.width, " ", theme.selected());
+            theme.selected()
+        } else {
+            theme.text()
+        };
+        put(
+            buf,
+            inner.x + 2,
+            y,
+            inner.width.saturating_sub(2),
+            row,
+            style,
+        );
+    }
+}
+
+/// The times around the one typed, a quarter hour apart: ↑↓ moves
+/// through them.
+fn time_list(frame: &mut Frame, state: &State, form_rect: Rect, form: &Form) {
+    let typed = calendar_core::input::parse_time_span(&form.values[TIME]).ok();
+    let base = typed.map_or(9 * 60, |(start, _)| {
+        i64::from(chrono::Timelike::num_seconds_from_midnight(&start) / 60)
+    });
+    let rows: Vec<String> = (-3..=3)
+        .map(|k| {
+            let m = (base + 15 * k).rem_euclid(24 * 60);
+            format!("{:02}:{:02}", m / 60, m % 60)
+        })
+        .collect();
+    let (chosen, note) = match typed {
+        Some(_) => (Some(3), " PgUp/Dn: hour "),
+        None => (None, " all day · ↑ 09:00 "),
+    };
+    pick_list(frame, state, form_rect, "Time", &rows, chosen, note);
+}
+
+/// The usual lengths around the current one: ↑↓ moves through them.
+fn length_list(frame: &mut Frame, state: &State, form_rect: Rect, form: &Form) {
+    let all_day = form.values[TIME].trim().is_empty();
+    let steps = super::state::length_steps(all_day);
+    let current = super::state::form_length(form);
+    let at = steps.iter().position(|&s| s == current);
+    // Seven rows, the current one in the middle where possible.
+    let centre = at.unwrap_or_else(|| steps.iter().position(|&s| s > current).unwrap_or(0));
+    let first = centre.saturating_sub(3).min(steps.len().saturating_sub(7));
+    let rows: Vec<String> = steps
+        .iter()
+        .skip(first)
+        .take(7)
+        .map(|&m| calendar_core::input::format_length(Duration::minutes(m)))
+        .collect();
+    let note = if all_day {
+        " whole days "
+    } else {
+        " ↑↓ longer "
+    };
+    pick_list(
+        frame,
+        state,
+        form_rect,
+        "Length",
+        &rows,
+        at.map(|i| i - first),
+        note,
+    );
+}
+
 /// A small month beside the form while its date is focused: the date
 /// typed is selected, today underlined.
 fn mini_month(frame: &mut Frame, state: &State, form: Rect, day: Option<chrono::NaiveDate>) {
@@ -424,15 +531,7 @@ fn mini_month(frame: &mut Frame, state: &State, form: Rect, day: Option<chrono::
     let shown = day.unwrap_or(state.today);
     let weeks = layout::month_weeks(shown, state.week_start);
     let (width, height) = (23, weeks.len() as u16 + 3);
-    let area = frame.area();
-    // Right of the form; else inside its right side under the date, over
-    // only the example text of the fields not being typed in.
-    let (x, y) = if form.right() + width <= area.right() {
-        (form.right(), form.y)
-    } else {
-        (form.right().saturating_sub(width + 1), form.y + 2)
-    };
-    let rect = Rect::new(x, y, width, height).intersection(area);
+    let rect = beside(frame, form, width, height);
     let block = popup_block(frame, theme, rect, &shown.format("%B %Y").to_string());
     let inner = block.inner(rect);
     frame.render_widget(block, rect);

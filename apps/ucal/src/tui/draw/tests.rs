@@ -225,7 +225,37 @@ fn the_form_reads_back_the_event_and_shows_a_month_for_the_date() {
         !shown.contains("Home today"),
         "only while the date is focused"
     );
-    press(&mut state, 'x');
+    // The time shows the times around it, the chosen one highlighted.
+    let shown = screen(&state, 120, 30);
+    let list = |screen: &str, first: &str, last: &str| {
+        let lines: Vec<&str> = screen.lines().collect();
+        let a = lines.iter().position(|l| l.contains(first)).unwrap();
+        let b = lines.iter().position(|l| l.contains(last)).unwrap();
+        b - a
+    };
+    assert!(shown.contains(" Time "), "{shown}");
+    assert_eq!(list(&shown, "13:15", "14:45"), 6, "{shown}");
+    key(&mut state, KeyCode::Up);
+    let shown = screen(&state, 120, 30);
+    assert!(shown.contains("14:15–15:15"), "{shown}");
+    assert!(
+        shown.contains("15:00") && !shown.contains("13:15"),
+        "it moves: {shown}"
+    );
+    // The length lists the usual lengths.
+    key(&mut state, KeyCode::Enter);
+    let shown = screen(&state, 120, 30);
+    assert!(
+        shown.contains(" Length ") && shown.contains("1h30m"),
+        "{shown}"
+    );
+    key(&mut state, KeyCode::BackTab);
+    for _ in 0..5 {
+        key(&mut state, KeyCode::Backspace);
+    }
+    for c in "2pmx".chars() {
+        press(&mut state, c);
+    }
     assert!(screen(&state, 120, 30).contains("“2pmx” is not a time"));
 }
 
@@ -706,6 +736,13 @@ fn screenshots() {
         key(&mut state, KeyCode::Right);
         key(&mut state, KeyCode::Right);
         let file = dir.join(format!("{id}-form-{width}x{height}.svg"));
+        std::fs::write(file, to_svg(&render(&state, width, height))).unwrap();
+        key(&mut state, KeyCode::Enter);
+        for c in "2pm".chars() {
+            press(&mut state, c);
+        }
+        key(&mut state, KeyCode::Up);
+        let file = dir.join(format!("{id}-time-{width}x{height}.svg"));
         std::fs::write(file, to_svg(&render(&state, width, height))).unwrap();
         key(&mut state, KeyCode::Esc);
     }
