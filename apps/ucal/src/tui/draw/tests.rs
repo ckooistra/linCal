@@ -431,6 +431,16 @@ fn the_day_timeline_shows_overlaps_and_a_pane_when_wide() {
     assert!(work.contains("08:00") && work.contains("21:00"), "{work}");
     assert!(!work.contains("07:00") && !work.contains("22:00"), "{work}");
     assert!(work.contains("Working hours, 08:00–18:00"), "{work}");
+    // The hours fill the height: the last one is near the bottom.
+    let last_hour = work.lines().position(|l| l.contains("21:00")).unwrap();
+    assert!(last_hour >= 33, "21:00 on line {last_hour} of 40: {work}");
+    // And each hour starts on its label: lunch, 12:00–13:00, stays above 13:00.
+    let lunch = work
+        .lines()
+        .position(|l| l.contains("12:00 Lunch"))
+        .unwrap();
+    let one = work.lines().position(|l| l.contains("13:00")).unwrap();
+    assert!(lunch < one, "{work}");
     // i hides the pane.
     press(&mut state, 'i');
     assert!(!screen(&state, 120, 40).contains(" Event "));

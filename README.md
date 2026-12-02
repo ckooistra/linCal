@@ -79,7 +79,7 @@ A fast, local-first, free and open-source desktop calendar for Linux (KDE Plasma
 | **Enter** | open the day (month view) or the event's details |
 | **i** | show or hide the details pane (wide terminals) |
 | **H** | day and week: working hours (08:00–18:00) or the whole day, shared with the desktop app |
-| **n** | new event: title, date, time, length, calendar, location. Type them, or use the arrows: on the date ←→ a day, ↑↓ a week, PgUp/PgDn a month, Home today, with a small month shown; on the time ↑↓ 15 minutes (Shift: an hour); on the length ↑↓ the next usual length. On the date, Enter keeps the day and moves to the time; on the other fields it saves. Tab and Shift+Tab move between fields. The line under the fields reads back what will be saved. |
+| **n** | new event: title, date, time, length, calendar, location. Type them, or use the arrows: on the date ←→ a day, ↑↓ a week, PgUp/PgDn a month, Home today, with a small month shown; on the time ↑↓ 15 minutes (Shift: an hour); on the length ↑↓ the next usual length. On the date and time, Enter keeps the value and moves to the next field; on the other fields it saves. Tab and Shift+Tab move between fields. The line under the fields reads back what will be saved. |
 | **e** | change the selected event (also from its details) |
 | **x** or **Delete** | delete the selected event, after asking |
 | **/** or **Ctrl+F** | search |

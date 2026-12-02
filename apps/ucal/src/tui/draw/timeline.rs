@@ -182,10 +182,21 @@ pub fn draw(frame: &mut Frame, state: &State, area: Rect, days: &[NaiveDate]) {
     }
     let hours = (last - first) / 60;
     let avail = i64::from(body.height);
-    let per_hour = if hours * 2 <= avail { 2 } else { 1 };
-    let per_row = 60 / per_hour;
-    let total = hours * per_hour;
-    let row_of = |m: i64| (m - first) / per_row;
+    // The hours share the height (some a row more than others when it
+    // doesn't divide evenly); with more hours than rows, one row an hour
+    // and the timeline scrolls. Each hour starts on its label's row, and
+    // a time falls within its own hour's rows.
+    let total = avail.max(hours);
+    let hour_start = |k: i64| k * total / hours;
+    let place = |m: i64, round_up: bool| {
+        let (k, minute) = ((m - first) / 60, (m - first) % 60);
+        let (start, height) = (hour_start(k), hour_start(k + 1) - hour_start(k));
+        start + (minute * height + if round_up { 59 } else { 0 }) / 60
+    };
+    let row_of = |m: i64| place(m, false);
+    let end_row = |m: i64| place(m, true);
+    // The fewest minutes a row shows: shorter events still take a row.
+    let per_row = (60 * hours + total - 1) / total;
     let selected_row = days
         .iter()
         .position(|d| *d == state.day)
@@ -212,24 +223,28 @@ pub fn draw(frame: &mut Frame, state: &State, area: Rect, days: &[NaiveDate]) {
         HourLines::Solid => Some("─"),
         HourLines::None => None,
     };
-    for r in 0..avail.min(total - top) {
-        let minute = first + (top + r) * per_row;
+    for hour in first / 60..last / 60 {
+        let r = row_of(hour * 60) - top;
+        if !(0..avail).contains(&r) {
+            continue;
+        }
         let row = body.y + r as u16;
-        if minute % 60 == 0 {
-            put(
-                buf,
-                inner.x + 1,
-                row,
-                5,
-                &format!("{:02}:00", minute / 60),
-                theme.muted(),
-            );
-            if let Some(line) = line {
-                for i in 0..days.len() {
-                    repeat(buf, col_x(i), row, col_w(i), line, theme.grid());
-                }
+        put(
+            buf,
+            inner.x + 1,
+            row,
+            5,
+            &format!("{hour:02}:00"),
+            theme.muted(),
+        );
+        if let Some(line) = line {
+            for i in 0..days.len() {
+                repeat(buf, col_x(i), row, col_w(i), line, theme.grid());
             }
         }
+    }
+    for r in 0..avail.min(total - top) {
+        let row = body.y + r as u16;
         if n > 1 {
             for column in columns.iter().skip(1) {
                 repeat(buf, column.x, row, 1, "│", theme.grid());
@@ -257,7 +272,7 @@ pub fn draw(frame: &mut Frame, state: &State, area: Rect, days: &[NaiveDate]) {
         let lanes = layout::lanes(&intervals);
         for (&(o, a, b), &(lane, count)) in events.iter().zip(&lanes) {
             let start = row_of(a);
-            let end = ((b - first + per_row - 1) / per_row).max(start + 1);
+            let end = end_row(b).max(start + 1);
             let (from, to) = (start.max(top), end.min(top + avail));
             if from >= to {
                 continue;
