@@ -1456,6 +1456,14 @@ impl State {
             form.error = None;
             return Vec::new();
         }
+        // On the date (its month shown), Enter keeps the day chosen and
+        // moves on: choosing a day mustn't save a half-filled event.
+        // Elsewhere Enter saves, so "title, Enter" still adds an event.
+        if key.code == KeyCode::Enter && form.focus == DATE {
+            form.error = None;
+            form.focus += 1;
+            return Vec::new();
+        }
         match key.code {
             KeyCode::Esc => self.overlay = Overlay::None,
             KeyCode::Tab | KeyCode::Down => form.focus = (form.focus + 1) % FIELDS.len(),
@@ -2513,6 +2521,32 @@ mod tests {
             .chain([k(KeyCode::Right)])
             .collect();
         assert_eq!(form_after(&mut state, DATE, &keys), "2026-11-21");
+    }
+
+    #[test]
+    fn enter_on_the_date_chooses_it_and_moves_on() {
+        let mut state = ready(Vec::new());
+        state.update(key('n'));
+        state.update(press(KeyCode::Tab)); // the date, with its month shown
+        state.update(press(KeyCode::Right));
+        assert!(
+            state.update(press(KeyCode::Enter)).is_empty(),
+            "nothing saved"
+        );
+        let Overlay::Form(form) = &state.overlay else {
+            panic!("the form stays open")
+        };
+        assert_eq!(
+            (form.values[DATE].as_str(), form.focus),
+            ("2026-11-15", TIME)
+        );
+        assert_eq!(form.error, None, "no complaint about the title");
+        // From the time, Enter saves (and checks the title).
+        state.update(press(KeyCode::Enter));
+        assert!(
+            matches!(&state.overlay, Overlay::Form(f) if f.error.as_deref() == Some("Give the event a title.")),
+            "saving from the time still checks the title"
+        );
     }
 
     #[test]

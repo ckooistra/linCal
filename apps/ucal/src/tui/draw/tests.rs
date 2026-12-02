@@ -207,7 +207,10 @@ fn the_form_reads_back_the_event_and_shows_a_month_for_the_date() {
     let shown = screen(&state, 120, 30);
     assert!(shown.contains("November 2026"), "the little month: {shown}");
     assert!(shown.contains("Sat 14 Nov 2026, all day · Work"), "{shown}");
-    assert!(shown.contains("←→ day · ↑↓ week"), "{shown}");
+    assert!(
+        shown.contains("←→ day · ↑↓ week") && shown.contains("Enter choose"),
+        "{shown}"
+    );
     key(&mut state, KeyCode::Down); // a week later
     key(&mut state, KeyCode::Tab);
     for c in "2pm".chars() {

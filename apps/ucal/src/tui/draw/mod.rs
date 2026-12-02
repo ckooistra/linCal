@@ -393,7 +393,7 @@ fn form_popup(frame: &mut Frame, state: &State, form: &Form) {
         lines.push(Line::styled(error.clone(), theme.error()));
     }
     let hint = match form.focus {
-        DATE => " ←→ day · ↑↓ week · PgUp/PgDn month · Home today ",
+        DATE => " ←→ day · ↑↓ week · PgUp/PgDn month · Enter choose ",
         TIME => " ↑↓ 15 min · Shift+↑↓ hour · Tab next · Enter save ",
         LENGTH => " ↑↓ longer or shorter · Tab next · Enter save ",
         CALENDAR => " ←→ calendar · Tab next · Enter save · Esc cancel ",
