@@ -395,7 +395,7 @@ fn form_popup(frame: &mut Frame, state: &State, form: &Form) {
     let hint = match form.focus {
         DATE => " ←→ day · ↑↓ week · PgUp/PgDn month · Enter choose ",
         TIME => " ↑↓ 15 min · Shift+↑↓ hour · Enter choose ",
-        LENGTH => " ↑↓ longer or shorter · Tab next · Enter save ",
+        LENGTH => " ↑↓ longer or shorter · Enter choose ",
         CALENDAR => " ←→ calendar · Tab next · Enter save · Esc cancel ",
         _ => " Tab next · Enter save · Esc cancel ",
     };

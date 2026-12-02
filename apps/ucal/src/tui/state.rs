@@ -1456,10 +1456,10 @@ impl State {
             form.error = None;
             return Vec::new();
         }
-        // On the date and time, Enter keeps what was chosen and moves on:
-        // choosing a day or a time mustn't save a half-filled event.
+        // On the date, time and length, Enter keeps what was chosen and
+        // moves on: choosing one mustn't save a half-filled event.
         // Elsewhere Enter saves, so "title, Enter" still adds an event.
-        if key.code == KeyCode::Enter && matches!(form.focus, DATE | TIME) {
+        if key.code == KeyCode::Enter && matches!(form.focus, DATE | TIME | LENGTH) {
             form.error = None;
             form.focus += 1;
             return Vec::new();
@@ -1877,7 +1877,8 @@ mod tests {
         state.update(press(KeyCode::Tab)); // date: prefilled with the selected day
         state.update(press(KeyCode::Tab));
         typed(&mut state, "25:00");
-        // Enter on the time moves on; Enter on the length saves.
+        // Enter on the time and length moves on; on the calendar it saves.
+        state.update(press(KeyCode::Enter));
         state.update(press(KeyCode::Enter));
         state.update(press(KeyCode::Enter));
         let Overlay::Form(form) = &state.overlay else {
@@ -1889,6 +1890,7 @@ mod tests {
                 .unwrap()
                 .starts_with("“25:00” is not a time")
         );
+        state.update(press(KeyCode::BackTab));
         state.update(press(KeyCode::BackTab)); // back to the time
         for _ in 0..5 {
             state.update(press(KeyCode::Backspace));
@@ -2040,6 +2042,7 @@ mod tests {
         }
         typed(&mut state, "11:15");
         state.update(press(KeyCode::Enter)); // on to the length
+        state.update(press(KeyCode::Enter)); // on to the calendar
         let effects = state.update(press(KeyCode::Enter));
         let [Effect::Update { draft, .. }] = effects.as_slice() else {
             panic!("{effects:?}")
@@ -2545,7 +2548,7 @@ mod tests {
             ("2026-11-15", TIME)
         );
         assert_eq!(form.error, None, "no complaint about the title");
-        // The time the same way, on to the length; from there Enter saves
+        // The time and length the same way; from the calendar Enter saves
         // (and checks the title).
         state.update(press(KeyCode::Up));
         assert!(state.update(press(KeyCode::Enter)).is_empty());
@@ -2553,10 +2556,19 @@ mod tests {
             panic!()
         };
         assert_eq!((form.values[TIME].as_str(), form.focus), ("09:00", LENGTH));
+        state.update(press(KeyCode::Up));
+        assert!(state.update(press(KeyCode::Enter)).is_empty());
+        let Overlay::Form(form) = &state.overlay else {
+            panic!()
+        };
+        assert_eq!(
+            (form.values[LENGTH].as_str(), form.focus),
+            ("1h30m", CALENDAR)
+        );
         state.update(press(KeyCode::Enter));
         assert!(
             matches!(&state.overlay, Overlay::Form(f) if f.error.as_deref() == Some("Give the event a title.")),
-            "saving from the length still checks the title"
+            "saving from the calendar still checks the title"
         );
     }
 

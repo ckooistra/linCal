@@ -180,23 +180,14 @@ pub fn draw(frame: &mut Frame, state: &State, area: Rect, days: &[NaiveDate]) {
         first = first.min(a / 60 * 60);
         last = last.max(((b.max(a + 1) + 59) / 60) * 60);
     }
-    let hours = (last - first) / 60;
     let avail = i64::from(body.height);
-    // The hours share the height (some a row more than others when it
-    // doesn't divide evenly); with more hours than rows, one row an hour
-    // and the timeline scrolls. Each hour starts on its label's row, and
-    // a time falls within its own hour's rows.
-    let total = avail.max(hours);
-    let hour_start = |k: i64| k * total / hours;
-    let place = |m: i64, round_up: bool| {
-        let (k, minute) = ((m - first) / 60, (m - first) % 60);
-        let (start, height) = (hour_start(k), hour_start(k + 1) - hour_start(k));
-        start + (minute * height + if round_up { 59 } else { 0 }) / 60
-    };
-    let row_of = |m: i64| place(m, false);
-    let end_row = |m: i64| place(m, true);
+    let (per_hour, first, last) = hour_rows(avail, first, last);
+    let hours = (last - first) / 60;
+    let total = per_hour * hours;
+    let row_of = |m: i64| (m - first) * per_hour / 60;
+    let end_row = |m: i64| ((m - first) * per_hour + 59) / 60;
     // The fewest minutes a row shows: shorter events still take a row.
-    let per_row = (60 * hours + total - 1) / total;
+    let per_row = 60 / per_hour;
     let selected_row = days
         .iter()
         .position(|d| *d == state.day)
@@ -339,11 +330,58 @@ pub fn draw(frame: &mut Frame, state: &State, area: Rect, days: &[NaiveDate]) {
     }
 }
 
+/// Rows per hour, and the minutes shown, for `avail` rows and the hours
+/// `first..last` (minutes from midnight, on the hour). Every hour gets the
+/// same rows. Rows left over show more hours (later ones first, then
+/// earlier); when the whole day already shows, each hour gets a row more
+/// and the timeline scrolls. With more hours than rows: one row an hour,
+/// scrolling.
+fn hour_rows(avail: i64, mut first: i64, mut last: i64) -> (i64, i64, i64) {
+    let hours = (last - first) / 60;
+    let mut per_hour = (avail / hours.max(1)).max(1);
+    let mut spare = avail - per_hour * hours;
+    while spare >= per_hour && (first > 0 || last < 24 * 60) {
+        if last < 24 * 60 {
+            last += 60;
+        } else {
+            first -= 60;
+        }
+        spare -= per_hour;
+    }
+    if spare > 0 && first == 0 && last == 24 * 60 {
+        per_hour += 1;
+    }
+    (per_hour, first, last)
+}
+
 /// The bar beside an event drawn with a marker only.
 fn bar(theme: &crate::theme::Theme) -> &str {
     if theme.event_marker.is_empty() {
         "▏"
     } else {
         &theme.event_marker
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::hour_rows;
+
+    #[test]
+    fn hours_get_equal_rows_and_fill_the_height() {
+        // Working hours, 08–18, in 33 rows: three rows each, and one
+        // more hour after.
+        assert_eq!(hour_rows(33, 8 * 60, 18 * 60), (3, 8 * 60, 19 * 60));
+        // 08–22 in 33 rows: two rows each, widened to 08–24.
+        assert_eq!(hour_rows(33, 8 * 60, 22 * 60), (2, 8 * 60, 24 * 60));
+        // Then earlier hours, once the evening is shown.
+        assert_eq!(hour_rows(40, 8 * 60, 24 * 60), (2, 4 * 60, 24 * 60));
+        // The whole day in 33 rows: two rows an hour, scrolling.
+        assert_eq!(hour_rows(33, 0, 24 * 60), (2, 0, 24 * 60));
+        // Exactly one or two rows an hour: no scrolling.
+        assert_eq!(hour_rows(24, 0, 24 * 60), (1, 0, 24 * 60));
+        assert_eq!(hour_rows(48, 0, 24 * 60), (2, 0, 24 * 60));
+        // Fewer rows than hours: one an hour, scrolling.
+        assert_eq!(hour_rows(14, 0, 24 * 60), (1, 0, 24 * 60));
     }
 }
