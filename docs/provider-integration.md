@@ -4,8 +4,8 @@
 > - **CalDAV:** implemented (Milestone 3) in `crates/calendar-caldav`.
 > - **Google Calendar and Microsoft Graph:** implemented (Milestone 4) in
 >   `crates/calendar-google` and `crates/calendar-microsoft`, with OAuth in
->   `crates/calendar-oauth`. Tested against stateful API fakes; a live check
->   needs an OAuth client registration (below).
+>   `crates/calendar-oauth`. Tested against stateful API fakes and checked with live
+>   accounts; live use needs an OAuth client registration (below).
 > - **ICS subscriptions:** implemented (Milestone 5) in `crates/calendar-ics`,
 >   read-only. Checked against Google's and Apple's public holiday feeds.
 

@@ -4,7 +4,7 @@ A fast, local-first, free and open-source desktop calendar for Linux (KDE Plasma
 
 > **Status: Milestone 5 (production quality) in progress.** Milestones 1–4 are complete.
 > - **CalDAV** (Nextcloud, Fastmail, Radicale, Baïkal, …): syncs both ways with an offline queue, validated against Nextcloud.
-> - **Google Calendar and Microsoft 365 / Outlook.com:** accounts sign in with OAuth and sync through the same engine. Both are tested against faithful API fakes, and Google also with a live account; Microsoft still needs a live check. Live use needs an OAuth client registration ([how](docs/provider-integration.md#registering-oauth-clients)).
+> - **Google Calendar and Microsoft 365 / Outlook.com:** accounts sign in with OAuth and sync through the same engine. Both are tested against faithful API fakes and checked with live accounts. Live use needs an OAuth client registration ([how](docs/provider-integration.md#registering-oauth-clients)).
 > - Everything is stored locally in SQLite. A *Personal* calendar on this computer works without any account. See [Roadmap](#roadmap).
 
 ![Month view](docs/screenshots/light-month.png)
@@ -288,7 +288,7 @@ See [docs/architecture.md](docs/architecture.md). New to Rust? [docs/rust-guide/
 1. Desktop foundation and performance prototype ✔
 2. Rust calendar core, SQLite storage, Tauri commands, recurrence ✔
 3. CalDAV (Nextcloud reference) with offline queue ✔
-4. Google Calendar and Microsoft Graph ✔ (Google checked live; Microsoft tested against an API fake, live check pending)
+4. Google Calendar and Microsoft Graph ✔ (both checked with live accounts)
 5. **Production quality** ← current. Done: agenda view, full-database search, local calendar, recurrence editing ("this and following", custom repeat), ICS subscriptions, importing .ics files, the `ucal` terminal app (commands and a full-screen view), reminders and notifications, automatic merging and conflict comparison, accessibility pass, settings dialog with calendar groups and command palette, packaging (deb, rpm, AppImage). Next: user guide, profiling.
 
 ## License

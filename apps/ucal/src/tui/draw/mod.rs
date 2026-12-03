@@ -225,7 +225,13 @@ fn hints(state: &State) -> Vec<&'static str> {
         vec!["↑↓ event", "Enter details", "i preview", "e edit", "n new"]
     } else {
         match state.view {
-            View::Month => vec!["←→ day", "↑↓ week", "Enter open day", "n new"],
+            View::Month => vec![
+                "←→ day",
+                "↑↓ week",
+                "PgUp/PgDn month",
+                "Enter open day",
+                "n new",
+            ],
             _ => vec![
                 "↑↓ event",
                 "←→ day",

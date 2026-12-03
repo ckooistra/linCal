@@ -83,4 +83,4 @@ The same idea as `calendar-google/src/testing.rs`, but larger, because Graph's s
 - **Unit tests** in `pattern.rs` (every supported and refused rule) and `codec.rs`.
 - **`tests/provider.rs`** runs the provider against `FakeGraph`, including the window moving forward.
 
-A live check against a real Microsoft account is still pending: it needs a registered client ID.
+Checked live against a real Microsoft account on 3 December 2026, with a client ID registered as a "Mobile and desktop applications" platform and the redirect `http://localhost`.

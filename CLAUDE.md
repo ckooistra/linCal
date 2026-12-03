@@ -9,7 +9,7 @@ Build a fast, local-first, free and open-source desktop calendar for Linux (prim
 Status:
 - Milestones 1–3 are complete. Milestone 3 (CalDAV) has been validated against the user's Nextcloud.
 - Milestone 3 audit findings have been addressed, except performance on target KDE hardware (F19), which still needs measuring there.
-- Milestone 4 is accepted (31 October 2026). Google is verified with a live account. Microsoft passes the API-fake tests and still needs a live check once a client ID is registered.
+- Milestone 4 is accepted (31 October 2026). Google and Microsoft are both verified with live accounts (Microsoft on 3 December 2026).
 
 ## Required stack
 - **Desktop:** Tauri 2
