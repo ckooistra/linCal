@@ -222,7 +222,14 @@ fn top_bar(frame: &mut Frame, state: &State, area: Rect) {
 /// The keys worth showing now, most useful first.
 fn hints(state: &State) -> Vec<&'static str> {
     let mut keys: Vec<&str> = if state.search.is_some() || state.view == View::Agenda {
-        vec!["↑↓ event", "Enter details", "i preview", "e edit", "n new"]
+        vec![
+            "↑↓ event",
+            "Enter details",
+            "i preview",
+            "e edit",
+            "x delete",
+            "n new",
+        ]
     } else {
         match state.view {
             View::Month => vec![
@@ -239,6 +246,7 @@ fn hints(state: &State) -> Vec<&'static str> {
                 "i pane",
                 "H hours",
                 "e edit",
+                "x delete",
                 "n new",
             ],
         }
